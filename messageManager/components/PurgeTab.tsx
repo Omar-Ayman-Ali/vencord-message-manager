@@ -84,7 +84,9 @@ export function PurgeTab({
         for (const [key, preset] of Object.entries(RATE_LIMIT_PRESETS)) {
             if (
                 preset.deleteDelayMs === rateLimitConfig.deleteDelayMs
+                && preset.enableJitter === rateLimitConfig.enableJitter
                 && preset.jitterMaxMs === rateLimitConfig.jitterMaxMs
+                && preset.restBreakEnabled === rateLimitConfig.restBreakEnabled
                 && preset.restBreakEveryCount === rateLimitConfig.restBreakEveryCount
                 && preset.restBreakDurationSec === rateLimitConfig.restBreakDurationSec
             ) {
@@ -217,6 +219,14 @@ export function PurgeTab({
                 <div>
                     <span className="vc-mm-label">Delete Speed (Anti-Ban Pacing)</span>
                     <div className="vc-mm-pill-group" style={{ marginTop: 6 }}>
+                        <button
+                            type="button"
+                            className={`vc-mm-pill ${activePreset === "fast" ? "vc-mm-pill-active" : ""}`}
+                            onClick={() => applyPreset("fast")}
+                            disabled={isJobActive}
+                        >
+                            Fast 1.0s
+                        </button>
                         <button
                             type="button"
                             className={`vc-mm-pill ${activePreset === "standard" ? "vc-mm-pill-active" : ""}`}

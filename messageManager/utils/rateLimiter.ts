@@ -17,39 +17,50 @@ export const HARD_MIN_SEARCH_DELAY_MS = 500;
 export const DEFAULT_RATE_LIMIT_CONFIG: RateLimitConfig = {
     deleteDelayMs: 1500,
     editDelayMs: 1500,
-    searchDelayMs: 1000,
+    searchDelayMs: 600,
     enableJitter: true,
-    jitterMaxMs: 350,
+    jitterMaxMs: 200,
     restBreakEnabled: true,
-    restBreakEveryCount: 100,
-    restBreakDurationSec: 30,
+    restBreakEveryCount: 150,
+    restBreakDurationSec: 15,
     maxRetries: 5,
 };
 
 export const RATE_LIMIT_PRESETS: Record<Exclude<RateLimitPreset, "custom">, RateLimitConfig> = {
+    fast: {
+        deleteDelayMs: 1000,
+        editDelayMs: 1000,
+        searchDelayMs: 500,
+        enableJitter: true,
+        jitterMaxMs: 120,
+        restBreakEnabled: false,
+        restBreakEveryCount: 200,
+        restBreakDurationSec: 15,
+        maxRetries: 5,
+    },
     standard: {
         ...DEFAULT_RATE_LIMIT_CONFIG,
     },
     conservative: {
         deleteDelayMs: 2500,
         editDelayMs: 2500,
-        searchDelayMs: 1200,
+        searchDelayMs: 1000,
         enableJitter: true,
-        jitterMaxMs: 500,
+        jitterMaxMs: 350,
         restBreakEnabled: true,
         restBreakEveryCount: 80,
-        restBreakDurationSec: 45,
+        restBreakDurationSec: 30,
         maxRetries: 6,
     },
     ultraSafe: {
         deleteDelayMs: 5000,
         editDelayMs: 5000,
-        searchDelayMs: 1500,
+        searchDelayMs: 1200,
         enableJitter: true,
-        jitterMaxMs: 1000,
+        jitterMaxMs: 750,
         restBreakEnabled: true,
         restBreakEveryCount: 50,
-        restBreakDurationSec: 60,
+        restBreakDurationSec: 45,
         maxRetries: 8,
     },
 };
@@ -75,6 +86,50 @@ export interface ParsedRateLimitError {
     retryAfterMs: number;
     isGlobal: boolean;
     status?: number;
+}
+
+export interface RateLimitHeadersInfo {
+    remaining?: number;
+    resetAfterMs?: number;
+    bucket?: string;
+}
+
+function readHeaderValue(headers: any, name: string): string | undefined {
+    if (!headers || typeof headers !== "object") return undefined;
+    if (typeof headers.get === "function") {
+        const val = headers.get(name);
+        return val == null ? undefined : String(val);
+    }
+    const target = name.toLowerCase();
+    for (const [k, v] of Object.entries(headers)) {
+        if (k.toLowerCase() === target && v != null) {
+            return String(v);
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Extracts Discord bucket headers (`x-ratelimit-remaining`, `x-ratelimit-reset-after`, `x-ratelimit-bucket`)
+ * from a RestAPI response object so searches and reads can burst up to bucket limits without triggering 429s.
+ */
+export function parseRateLimitHeaders(res: any): RateLimitHeadersInfo {
+    if (!res || typeof res !== "object") return {};
+    const headers = res.headers ?? res.header;
+    if (!headers || typeof headers !== "object") return {};
+
+    const remRaw = readHeaderValue(headers, "x-ratelimit-remaining");
+    const resetRaw = readHeaderValue(headers, "x-ratelimit-reset-after");
+    const bucket = readHeaderValue(headers, "x-ratelimit-bucket");
+
+    const remNum = remRaw !== undefined ? Number(remRaw) : NaN;
+    const resetSec = resetRaw !== undefined ? Number(resetRaw) : NaN;
+
+    return {
+        remaining: Number.isFinite(remNum) ? remNum : undefined,
+        resetAfterMs: Number.isFinite(resetSec) && resetSec > 0 ? Math.ceil(resetSec * 1000) : undefined,
+        bucket: bucket || undefined,
+    };
 }
 
 export class JobAbortedError extends Error {
@@ -178,6 +233,8 @@ export class SafeRateLimiter {
     private readonly chunkMs: number;
 
     private lastActionTimestamp = 0;
+    private searchCooldownUntil = 0;
+    private lastSearchHasTokens = false;
     private paused = false;
     private skipBreakRequested = false;
 
@@ -187,6 +244,14 @@ export class SafeRateLimiter {
         this.sleepFn = deps?.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
         this.randomFn = deps?.random ?? (() => Math.random());
         this.chunkMs = Math.max(10, deps?.chunkMs ?? 100);
+    }
+
+    now(): number {
+        return this.nowFn();
+    }
+
+    nextJitter(): number {
+        return this.computeJitter();
     }
 
     updateConfig(next: Partial<RateLimitConfig>) {
@@ -215,8 +280,19 @@ export class SafeRateLimiter {
 
     resetPacing() {
         this.lastActionTimestamp = 0;
+        this.searchCooldownUntil = 0;
+        this.lastSearchHasTokens = false;
         this.paused = false;
         this.skipBreakRequested = false;
+    }
+
+    async sleepSafe(totalMs: number, hooks?: RateLimiterHooks): Promise<void> {
+        await this.sleepInterruptible(totalMs, hooks);
+    }
+
+    async waitWhilePaused(hooks?: RateLimiterHooks): Promise<void> {
+        this.checkAborted(hooks?.signal);
+        await this.waitIfPaused(hooks);
     }
 
     private checkAborted(signal?: AbortSignal) {
@@ -274,6 +350,10 @@ export class SafeRateLimiter {
     }
 
     private getRequiredDelay(kind: RateLimitedOpKind): number {
+        if (kind === "search" && this.lastSearchHasTokens) {
+            const configured = Math.max(HARD_MIN_SEARCH_DELAY_MS, this.config.searchDelayMs);
+            return Math.min(configured, 250) + Math.min(this.computeJitter(), 80);
+        }
         const base = kind === "delete"
             ? this.config.deleteDelayMs
             : kind === "edit"
@@ -290,13 +370,20 @@ export class SafeRateLimiter {
         this.checkAborted(hooks?.signal);
         await this.waitIfPaused(hooks);
 
+        const now = this.nowFn();
+        let waitUntil = now;
+
         if (this.lastActionTimestamp > 0) {
             const targetDelay = this.getRequiredDelay(kind);
-            const elapsed = this.nowFn() - this.lastActionTimestamp;
-            const remaining = targetDelay - elapsed;
-            if (remaining > 0) {
-                await this.sleepInterruptible(remaining, hooks);
-            }
+            waitUntil = Math.max(waitUntil, this.lastActionTimestamp + targetDelay);
+        }
+        if (kind === "search" && this.searchCooldownUntil > now) {
+            waitUntil = Math.max(waitUntil, this.searchCooldownUntil);
+        }
+
+        const remaining = waitUntil - now;
+        if (remaining > 0) {
+            await this.sleepInterruptible(remaining, hooks);
         }
 
         await this.waitIfPaused(hooks);
@@ -363,10 +450,30 @@ export class SafeRateLimiter {
 
         while (true) {
             await this.waitForNextSlot(kind, hooks);
+            const attemptStart = this.nowFn();
 
             try {
                 const result = await fn();
-                this.markCompleted();
+                const finishedAt = this.nowFn();
+
+                if (kind === "search") {
+                    this.lastActionTimestamp = finishedAt;
+                    const hdr = parseRateLimitHeaders(result);
+                    if (typeof hdr.remaining === "number") {
+                        if (hdr.remaining <= 0 && hdr.resetAfterMs && hdr.resetAfterMs > 0) {
+                            this.lastSearchHasTokens = false;
+                            this.searchCooldownUntil = finishedAt + hdr.resetAfterMs + 80;
+                        } else if (hdr.remaining > 0) {
+                            this.lastSearchHasTokens = true;
+                            this.searchCooldownUntil = 0;
+                        }
+                    }
+                } else {
+                    // Pace deletes/edits from request start (keeping at least 25% of base delay after response)
+                    // so network latency doesn't inflate 1.5s/msg into 2.0s+/msg.
+                    const baseDelay = kind === "delete" ? this.config.deleteDelayMs : this.config.editDelayMs;
+                    this.lastActionTimestamp = Math.max(attemptStart, finishedAt - Math.floor(baseDelay * 0.75));
+                }
 
                 // Discord search endpoints return 202 Accepted when a guild index is still warming up
                 const maybeResp = result as any;
@@ -389,6 +496,7 @@ export class SafeRateLimiter {
                 return result;
             } catch (err: any) {
                 this.markCompleted();
+                this.lastSearchHasTokens = false;
 
                 if (err instanceof JobAbortedError || hooks?.signal?.aborted) {
                     throw new JobAbortedError();
@@ -418,4 +526,147 @@ export class SafeRateLimiter {
             }
         }
     }
+}
+
+export interface ConcurrentReadOptions {
+    concurrency?: number;
+    globalGapMs?: number;
+    bucketGapMs?: number;
+    maxRetries?: number;
+}
+
+/**
+ * Coordinates parallel read-only requests across independent Discord channel buckets
+ * using `x-ratelimit-remaining` / `x-ratelimit-reset-after` headers, global spacing,
+ * shared pause/abort controls, and automatic 429 backoff.
+ */
+export class ConcurrentReadScheduler {
+    private readonly limiter: SafeRateLimiter;
+    private readonly globalGapMs: number;
+    private readonly bucketGapMs: number;
+    private readonly maxRetries: number;
+    private globalNextAt = 0;
+    private globalBackoffUntil = 0;
+    private readonly bucketWaitUntil = new Map<string, number>();
+
+    constructor(limiter: SafeRateLimiter, options?: ConcurrentReadOptions) {
+        this.limiter = limiter;
+        this.globalGapMs = Math.max(10, options?.globalGapMs ?? 70);
+        this.bucketGapMs = Math.max(0, options?.bucketGapMs ?? 80);
+        this.maxRetries = Math.max(1, options?.maxRetries ?? limiter.getConfig().maxRetries);
+    }
+
+    reset() {
+        this.globalNextAt = 0;
+        this.globalBackoffUntil = 0;
+        this.bucketWaitUntil.clear();
+    }
+
+    private pruneExpiredBuckets(now: number) {
+        if (this.bucketWaitUntil.size < 1000) return;
+        for (const [key, until] of this.bucketWaitUntil.entries()) {
+            if (until <= now) {
+                this.bucketWaitUntil.delete(key);
+            }
+        }
+    }
+
+    async execute<T>(
+        bucketKey: string,
+        fn: () => Promise<T>,
+        hooks?: RateLimiterHooks
+    ): Promise<T> {
+        let attempt = 0;
+
+        while (true) {
+            // Acquire synchronized global + per-bucket slot
+            while (true) {
+                await this.limiter.waitWhilePaused(hooks);
+                const now = this.limiter.now();
+                const bucketAt = this.bucketWaitUntil.get(bucketKey) ?? 0;
+                const waitUntil = Math.max(this.globalBackoffUntil, bucketAt, this.globalNextAt);
+
+                if (waitUntil > now) {
+                    await this.limiter.sleepSafe(waitUntil - now, hooks);
+                    continue;
+                }
+
+                this.globalNextAt = now + this.globalGapMs;
+                if (this.bucketGapMs > 0) {
+                    this.bucketWaitUntil.set(bucketKey, now + this.bucketGapMs);
+                }
+                this.pruneExpiredBuckets(now);
+                break;
+            }
+
+            try {
+                const result = await fn();
+                const finishedAt = this.limiter.now();
+                const hdr = parseRateLimitHeaders(result);
+                if (typeof hdr.remaining === "number" && hdr.remaining <= 0 && hdr.resetAfterMs && hdr.resetAfterMs > 0) {
+                    const prev = this.bucketWaitUntil.get(bucketKey) ?? 0;
+                    this.bucketWaitUntil.set(bucketKey, Math.max(prev, finishedAt + hdr.resetAfterMs + 80));
+                }
+                return result;
+            } catch (err: any) {
+                if (err instanceof JobAbortedError || hooks?.signal?.aborted) {
+                    throw new JobAbortedError();
+                }
+
+                const rl = parseRateLimitError(err);
+                if (rl.isRateLimit && attempt < this.maxRetries) {
+                    attempt++;
+                    const backoffFactor = attempt > 1 ? Math.pow(1.5, attempt - 1) : 1;
+                    const waitMs = Math.ceil(rl.retryAfterMs * backoffFactor) + 400 + Math.min(this.limiter.nextJitter(), 150);
+                    const until = this.limiter.now() + waitMs;
+
+                    this.bucketWaitUntil.set(bucketKey, Math.max(this.bucketWaitUntil.get(bucketKey) ?? 0, until));
+                    this.globalBackoffUntil = Math.max(
+                        this.globalBackoffUntil,
+                        rl.isGlobal ? until : this.limiter.now() + Math.min(waitMs, 1000)
+                    );
+
+                    hooks?.onRateLimitHit?.(waitMs, attempt, rl.isGlobal);
+                    hooks?.onLog?.(
+                        "warn",
+                        `Hit ${rl.isGlobal ? "global " : ""}rate limit (429) on read. Backing off ${(waitMs / 1000).toFixed(2)}s (attempt ${attempt}/${this.maxRetries}).`
+                    );
+                    hooks?.onPhaseChange?.("rate_limited", { waitRemainingMs: waitMs, attempt });
+                    await this.limiter.sleepSafe(waitMs, hooks);
+                    hooks?.onPhaseChange?.("running", { waitRemainingMs: 0 });
+                    continue;
+                }
+
+                throw err;
+            }
+        }
+    }
+}
+
+/**
+ * Executes `worker` across `items` using up to `concurrency` parallel workers,
+ * aborting cleanly when `signal` triggers.
+ */
+export async function runWithConcurrency<T>(
+    items: readonly T[],
+    concurrency: number,
+    signal: AbortSignal | undefined,
+    worker: (item: T, index: number) => Promise<void>
+): Promise<void> {
+    if (items.length === 0) return;
+    const workerCount = Math.max(1, Math.min(Math.floor(concurrency), items.length));
+    let nextIndex = 0;
+
+    const runWorker = async () => {
+        while (nextIndex < items.length) {
+            if (signal?.aborted) {
+                throw new JobAbortedError();
+            }
+            const idx = nextIndex++;
+            if (idx >= items.length) break;
+            await worker(items[idx], idx);
+        }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 }

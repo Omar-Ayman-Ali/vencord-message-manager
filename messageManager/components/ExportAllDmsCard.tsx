@@ -265,8 +265,8 @@ export function ExportAllDmsCard({
                 <div className="vc-mm-row">
                     <span className="vc-mm-label">Scan Depth:</span>
                     {([
-                        ["fast", "Fast (~1-2m)"],
-                        ["deep", "Deep (~5-15m)"],
+                        ["fast", "Fast (~15-35s)"],
+                        ["deep", "Deep (~1-4m)"],
                         ["exhaustive", "Exhaustive"],
                     ] as const).map(([key, label]) => (
                         <button

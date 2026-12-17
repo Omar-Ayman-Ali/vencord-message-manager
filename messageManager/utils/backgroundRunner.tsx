@@ -28,6 +28,7 @@ import type {
     ExportFormat,
     ExportMetadata,
     ExportOptions,
+    JobProgress,
     ManagedMessage,
     MassDeleteOptions,
     RateLimitConfig,
@@ -159,6 +160,82 @@ export function getBackgroundJobState(): JobStoreSnapshot {
     return ensureInitialized().store.getSnapshot();
 }
 
+function createThrottledProgressEmitter(store: JobStateStore, intervalMs = 120): {
+    emit: (progress: JobProgress) => void;
+    flush: () => void;
+} {
+    let lastEmitAt = 0;
+    let lastPhase: JobProgress["phase"] | null = null;
+    let pending: JobProgress | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushNow = () => {
+        if (timer) {
+            clearTimeout(timer);
+            timer = null;
+        }
+        if (pending) {
+            const next = pending;
+            pending = null;
+            lastEmitAt = Date.now();
+            lastPhase = next.phase;
+            store.setProgress(next);
+        }
+    };
+
+    const emit = (progress: JobProgress) => {
+        const now = Date.now();
+        if (progress.phase !== lastPhase || progress.phase !== "running" || now - lastEmitAt >= intervalMs) {
+            pending = progress;
+            flushNow();
+            return;
+        }
+        pending = progress;
+        if (!timer) {
+            timer = setTimeout(flushNow, Math.max(20, intervalMs - (now - lastEmitAt)));
+        }
+    };
+
+    return { emit, flush: flushNow };
+}
+
+function createBufferedMessageAppender(store: JobStateStore, intervalMs = 300): {
+    push: (batch: ManagedMessage[]) => void;
+    flush: () => void;
+} {
+    let buffer: ManagedMessage[] = [];
+    let lastFlushAt = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const flush = () => {
+        if (timer) {
+            clearTimeout(timer);
+            timer = null;
+        }
+        if (buffer.length > 0) {
+            const chunk = buffer;
+            buffer = [];
+            lastFlushAt = Date.now();
+            store.appendMessages(chunk);
+        }
+    };
+
+    const push = (batch: ManagedMessage[]) => {
+        if (batch.length === 0) return;
+        buffer.push(...batch);
+        const now = Date.now();
+        if (lastFlushAt === 0 || now - lastFlushAt >= intervalMs) {
+            flush();
+            return;
+        }
+        if (!timer) {
+            timer = setTimeout(flush, Math.max(30, intervalMs - (now - lastFlushAt)));
+        }
+    };
+
+    return { push, flush };
+}
+
 export function updateSharedRateLimitConfig(next: RateLimitConfig): void {
     const { store, limiter } = ensureInitialized();
     const clean = sanitizeRateLimitConfig(next);
@@ -264,6 +341,9 @@ export async function startFetchJob(
         scope,
     });
 
+    const progressEmitter = createThrottledProgressEmitter(store);
+    const messageAppender = createBufferedMessageAppender(store);
+
     try {
         const loaded = await fetchMessagesForScope(
             scope,
@@ -271,11 +351,13 @@ export async function startFetchJob(
             limiter,
             {
                 signal: controller.signal,
-                onProgress: p => store.setProgress(p),
+                onProgress: p => progressEmitter.emit(p),
                 onLog: entry => store.appendLog(entry),
-                onMessagesBatch: batch => store.appendMessages(batch),
+                onMessagesBatch: batch => messageAppender.push(batch),
             }
         );
+        messageAppender.flush();
+        progressEmitter.flush();
         if (!controller.signal.aborted) {
             showToast({
                 text: `Loaded ${loaded.length.toLocaleString()} message(s) in ${scopeLabel}`,
@@ -283,11 +365,15 @@ export async function startFetchJob(
             });
         }
     } catch (err: any) {
+        messageAppender.flush();
+        progressEmitter.flush();
         showToast({
             text: err?.body?.message || err?.message || "Failed to load messages",
             variant: "critical",
         });
     } finally {
+        messageAppender.flush();
+        progressEmitter.flush();
         store.setPaused(false);
         if (currentAbortController === controller) {
             currentAbortController = null;
@@ -504,16 +590,19 @@ export async function startExportAllDmsJob(
     store.setPartialExportBatch(null);
     store.setExportPackingStatus("");
 
+    const progressEmitter = createThrottledProgressEmitter(store);
+
     try {
         const result = await exportAllDirectMessageChats(
             channels,
             limiter,
             {
                 signal: controller.signal,
-                onProgress: p => store.setProgress(p),
+                onProgress: p => progressEmitter.emit(p),
                 onLog: entry => store.appendLog(entry),
             }
         );
+        progressEmitter.flush();
 
         if (result.messages.length > 0) {
             store.setMessages(result.messages);
@@ -550,10 +639,12 @@ export async function startExportAllDmsJob(
 
         await packageAndSaveBatch(result, opts);
     } catch (err: any) {
+        progressEmitter.flush();
         const msg = err?.body?.message || err?.message || "Failed exporting DM chats";
         store.setExportPackingStatus(`Error: ${msg}`);
         showToast({ text: msg, variant: "critical" });
     } finally {
+        progressEmitter.flush();
         store.setPaused(false);
         if (currentAbortController === controller) {
             currentAbortController = null;
@@ -650,6 +741,7 @@ export async function startDiscoverClosedDmsJob(depth: DmDiscoveryDepth): Promis
     store.beginJob("Finding Closed DMs", limits.label, { clearLogs: true });
 
     let pendingPersist = 0;
+    const progressEmitter = createThrottledProgressEmitter(store);
 
     try {
         const result = await discoverClosedDmChannels(
@@ -658,7 +750,7 @@ export async function startDiscoverClosedDmsJob(depth: DmDiscoveryDepth): Promis
             limiter,
             {
                 signal: controller.signal,
-                onProgress: p => store.setProgress(p),
+                onProgress: p => progressEmitter.emit(p),
                 onLog: entry => store.appendLog(entry),
                 onChannelsDiscovered: batch => {
                     const merged = store.mergeDiscoveredDms(batch);
@@ -670,6 +762,7 @@ export async function startDiscoverClosedDmsJob(depth: DmDiscoveryDepth): Promis
                 },
             }
         );
+        progressEmitter.flush();
 
         saveCachedDiscoveredDms(userId, store.getSnapshot().discoveredDms);
         const total = store.getSnapshot().discoveredDms.length;
@@ -734,6 +827,9 @@ export async function startQuickBackgroundPurge(
         searchMode: scope.guildId ? "search_api" : "channel_scan",
     };
 
+    const progressEmitter = createThrottledProgressEmitter(store);
+    const messageAppender = createBufferedMessageAppender(store);
+
     try {
         const loaded = await fetchMessagesForScope(
             scope,
@@ -741,11 +837,13 @@ export async function startQuickBackgroundPurge(
             limiter,
             {
                 signal: controller.signal,
-                onProgress: p => store.setProgress(p),
+                onProgress: p => progressEmitter.emit(p),
                 onLog: entry => store.appendLog(entry),
-                onMessagesBatch: batch => store.appendMessages(batch),
+                onMessagesBatch: batch => messageAppender.push(batch),
             }
         );
+        messageAppender.flush();
+        progressEmitter.flush();
 
         if (controller.signal.aborted) {
             return;
@@ -784,11 +882,15 @@ export async function startQuickBackgroundPurge(
             });
         }
     } catch (err: any) {
+        messageAppender.flush();
+        progressEmitter.flush();
         showToast({
             text: err?.body?.message || err?.message || "Background purge failed",
             variant: "critical",
         });
     } finally {
+        messageAppender.flush();
+        progressEmitter.flush();
         store.setPaused(false);
         if (currentAbortController === controller) {
             currentAbortController = null;

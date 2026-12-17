@@ -58,9 +58,11 @@ import {
     matchesDirectScanFilters,
 } from "../utils/filterEngine";
 import {
+    ConcurrentReadScheduler,
     estimateDurationMs,
     JobAbortedError,
     RateLimiterHooks,
+    runWithConcurrency,
     SafeRateLimiter,
 } from "../utils/rateLimiter";
 import { dateToSnowflake, decrementSnowflake, incrementSnowflake, isValidSnowflake, snowflakeToTimestamp } from "../utils/snowflake";
@@ -694,11 +696,20 @@ export async function fetchMessagesForScope(
         } else {
             // Direct channel history scan (works even when search index lags or in fresh DMs)
             const targetChannels = scope.channelIds;
-            for (let i = 0; i < targetChannels.length; i++) {
-                if (collected.length >= maxCap) break;
-                const channelId = targetChannels[i];
+            const concurrency = Math.min(5, Math.max(1, targetChannels.length));
+            const readScheduler = new ConcurrentReadScheduler(rateLimiter, {
+                concurrency,
+                globalGapMs: 70,
+                bucketGapMs: 90,
+            });
+            let doneChannels = 0;
+
+            await runWithConcurrency(targetChannels, concurrency, callbacks.signal, async channelId => {
+                if (collected.length >= maxCap) return;
                 const chLabel = channelNames[channelId] || channelId;
-                callbacks.onLog(makeLog("info", `Scanning channel history #${chLabel} (${i + 1}/${targetChannels.length})...`));
+                if (targetChannels.length <= 20) {
+                    callbacks.onLog(makeLog("info", `Scanning channel history #${chLabel}...`));
+                }
                 emitProgress({ currentItemLabel: `#${chLabel}` });
 
                 await fetchViaDirectChannelScan({
@@ -708,13 +719,24 @@ export async function fetchMessagesForScope(
                     filters,
                     maxCap,
                     rateLimiter,
+                    readScheduler,
                     limiterHooks,
                     seenIds,
                     collected,
                     callbacks,
-                    emitProgress,
+                    emitProgress: scanPatch => {
+                        emitProgress({
+                            processed: targetChannels.length > 1 ? doneChannels : scanPatch.processed,
+                            succeeded: collected.length,
+                            total: Number.isFinite(maxCap)
+                                ? maxCap
+                                : (targetChannels.length > 1 ? targetChannels.length : collected.length),
+                            currentItemLabel: scanPatch.currentItemLabel,
+                        });
+                    },
                 });
-            }
+                doneChannels++;
+            });
         }
 
         emitProgress({
@@ -849,6 +871,7 @@ async function fetchViaDirectChannelScan(params: {
     filters: SearchFilters;
     maxCap: number;
     rateLimiter: SafeRateLimiter;
+    readScheduler?: ConcurrentReadScheduler;
     limiterHooks: RateLimiterHooks;
     seenIds: Set<string>;
     collected: ManagedMessage[];
@@ -862,6 +885,7 @@ async function fetchViaDirectChannelScan(params: {
         filters,
         maxCap,
         rateLimiter,
+        readScheduler = new ConcurrentReadScheduler(rateLimiter, { concurrency: 1, globalGapMs: 70, bucketGapMs: 90 }),
         limiterHooks,
         seenIds,
         collected,
@@ -872,13 +896,14 @@ async function fetchViaDirectChannelScan(params: {
     let beforeId = filters.beforeDate ? dateToSnowflake(filters.beforeDate) : "";
     const minBoundary = filters.afterDate ? BigInt(dateToSnowflake(filters.afterDate)) : null;
     let pagesScanned = 0;
+    const bucketKey = `ch:${channelId}`;
 
     while (collected.length < maxCap) {
         const query: Record<string, any> = { limit: 100 };
         if (beforeId) query.before = beforeId;
 
-        const res = await rateLimiter.executeWithBackoff(
-            "search",
+        const res = await readScheduler.execute(
+            bucketKey,
             () => RestAPI.get({ url: `/channels/${channelId}/messages`, query }),
             limiterHooks
         );
@@ -917,8 +942,12 @@ async function fetchViaDirectChannelScan(params: {
         }
 
         if (batch.length > 0) {
-            collected.push(...batch);
-            callbacks.onMessagesBatch?.(batch);
+            const room = Number.isFinite(maxCap) ? Math.max(0, maxCap - collected.length) : batch.length;
+            const accepted = room < batch.length ? batch.slice(0, room) : batch;
+            if (accepted.length > 0) {
+                collected.push(...accepted);
+                callbacks.onMessagesBatch?.(accepted);
+            }
         }
 
         const chLabel = channelNames[channelId] || channelId;
@@ -1448,21 +1477,28 @@ export async function discoverClosedDmChannels(
 
         const phaseATotal = candidates.readStateChannelIds.length + candidates.knownUserIds.length;
         const knownIdsSet = new Set(knownChannels.map(c => c.id));
+        const readScheduler = new ConcurrentReadScheduler(rateLimiter, {
+            concurrency: 5,
+            globalGapMs: 75,
+            bucketGapMs: 30,
+        });
+        let authBlocked = false;
+
         emitProgress({
             total: phaseATotal + 32,
             currentItemLabel: `Phase A: Checking ${candidates.readStateChannelIds.length} read-state IDs & ${candidates.knownUserIds.length} friends/affinities`,
         });
 
-        // 2. Phase A1: Read-only check of ReadStateStore non-guild channel IDs
+        // 2. Phase A1: Concurrent read-only check of ReadStateStore non-guild channel IDs
         if (candidates.readStateChannelIds.length > 0) {
             callbacks.onLog(
-                makeLog("info", `Phase A1: Checking ${candidates.readStateChannelIds.length} non-guild read-state channel ID(s)...`)
+                makeLog("info", `Phase A1: Checking ${candidates.readStateChannelIds.length} non-guild read-state channel ID(s) in parallel...`)
             );
         }
-        for (const chId of candidates.readStateChannelIds) {
-            if (callbacks.signal?.aborted) throw new JobAbortedError();
+        await runWithConcurrency(candidates.readStateChannelIds, 5, callbacks.signal, async chId => {
+            if (authBlocked) return;
             stepsDone++;
-            if (knownIdsSet.has(chId)) continue;
+            if (knownIdsSet.has(chId)) return;
 
             emitProgress({
                 processed: stepsDone,
@@ -1470,8 +1506,8 @@ export async function discoverClosedDmChannels(
             });
 
             try {
-                const res = await rateLimiter.executeWithBackoff(
-                    "search",
+                const res = await readScheduler.execute(
+                    `ch_meta:${chId}`,
                     () => RestAPI.get({ url: `/channels/${chId}` }),
                     limiterHooks
                 );
@@ -1494,30 +1530,40 @@ export async function discoverClosedDmChannels(
             } catch (err: any) {
                 if (err instanceof JobAbortedError || callbacks.signal?.aborted) throw new JobAbortedError();
                 if (isCaptchaOrAuthBlockError(err)) {
+                    authBlocked = true;
                     stoppedReason = "Stopped early: Discord requested verification.";
                     callbacks.onLog(makeLog("error", stoppedReason));
-                    emitProgress({ phase: "completed", currentItemLabel: stoppedReason });
-                    return {
-                        channels: knownChannels,
-                        addedCount: knownChannels.length - initialCount,
-                        cancelled: false,
-                        stoppedReason,
-                    };
+                    return;
                 }
                 progress = { ...progress, skipped: progress.skipped + 1 };
             }
+        });
+
+        if (authBlocked && stoppedReason) {
+            emitProgress({ phase: "completed", currentItemLabel: stoppedReason });
+            return {
+                channels: knownChannels,
+                addedCount: knownChannels.length - initialCount,
+                cancelled: false,
+                stoppedReason,
+            };
         }
 
-        // 3. Phase A2: Read-only lookup of existing DMs for known friends/blocked/ignored/affinity users
-        if (candidates.knownUserIds.length > 0) {
+        // 3. Phase A2: Concurrent read-only lookup of existing DMs for known friends/blocked/ignored/affinity users
+        const remainingUsers = candidates.knownUserIds.filter(uid => !knownRecipientIds.has(uid));
+        if (remainingUsers.length > 0) {
             callbacks.onLog(
-                makeLog("info", `Phase A2: Checking ${candidates.knownUserIds.length} friends, blocked & affinity users via read-only DM lookup...`)
+                makeLog("info", `Phase A2: Checking ${remainingUsers.length} friends, blocked & affinity users in parallel...`)
             );
         }
-        for (const uid of candidates.knownUserIds) {
-            if (callbacks.signal?.aborted) throw new JobAbortedError();
+        let phaseA2Abort = false;
+        let phaseA2Success = 0;
+        let phaseA2Route404Count = 0;
+
+        await runWithConcurrency(remainingUsers, 5, callbacks.signal, async uid => {
+            if (authBlocked || phaseA2Abort) return;
             stepsDone++;
-            if (knownRecipientIds.has(uid)) continue;
+            if (knownRecipientIds.has(uid)) return;
 
             emitProgress({
                 processed: stepsDone,
@@ -1525,13 +1571,15 @@ export async function discoverClosedDmChannels(
             });
 
             try {
-                const res = await rateLimiter.executeWithBackoff(
-                    "search",
+                const res = await readScheduler.execute(
+                    `dm_lookup:${uid}`,
                     () => RestAPI.get({ url: `/users/@me/dms/${uid}` }),
                     limiterHooks
                 );
                 const raw = res?.body;
                 if (raw?.id && (raw.type === 1 || raw.type === 3)) {
+                    phaseA2Success++;
+                    phaseA2Route404Count = 0;
                     const formatted = formatRawDmChannelName(raw, currentUserId);
                     emitDiscovered([{
                         id: String(raw.id),
@@ -1549,25 +1597,43 @@ export async function discoverClosedDmChannels(
             } catch (err: any) {
                 if (err instanceof JobAbortedError || callbacks.signal?.aborted) throw new JobAbortedError();
                 if (isCaptchaOrAuthBlockError(err)) {
+                    authBlocked = true;
                     stoppedReason = "Stopped early: Discord requested verification.";
                     callbacks.onLog(makeLog("error", stoppedReason));
-                    emitProgress({ phase: "completed", currentItemLabel: stoppedReason });
-                    return {
-                        channels: knownChannels,
-                        addedCount: knownChannels.length - initialCount,
-                        cancelled: false,
-                        stoppedReason,
-                    };
+                    return;
                 }
                 const info = extractDiscordErrorInfo(err);
                 if (info.status === 405) {
-                    callbacks.onLog(
-                        makeLog("info", "Phase A2 skipped: GET /users/@me/dms returned 405; moving to global DM timeline search.")
-                    );
-                    break;
+                    if (!phaseA2Abort) {
+                        phaseA2Abort = true;
+                        callbacks.onLog(
+                            makeLog("info", "Phase A2 skipped: GET /users/@me/dms returned 405; moving to global DM timeline search.")
+                        );
+                    }
+                    return;
+                }
+                if (info.status === 404 && info.code === 0 && phaseA2Success === 0) {
+                    phaseA2Route404Count++;
+                    if (phaseA2Route404Count >= 5 && !phaseA2Abort) {
+                        phaseA2Abort = true;
+                        callbacks.onLog(
+                            makeLog("info", "Phase A2 skipped: DM lookup route returned 404; moving straight to global DM timeline search.")
+                        );
+                    }
+                    return;
                 }
                 progress = { ...progress, skipped: progress.skipped + 1 };
             }
+        });
+
+        if (authBlocked && stoppedReason) {
+            emitProgress({ phase: "completed", currentItemLabel: stoppedReason });
+            return {
+                channels: knownChannels,
+                addedCount: knownChannels.length - initialCount,
+                cancelled: false,
+                stoppedReason,
+            };
         }
 
         // 4. Phase B: Cross-DM Timeline Search (POST /users/@me/messages/search/tabs)
@@ -1772,9 +1838,16 @@ export async function resolveManualDmIds(
     const currentUserId = getCurrentUserInfo()?.id;
     const resolved: ChannelChoice[] = [];
     const failedIds: string[] = [];
-    let postFallbackCount = 0;
+    const unresolvedForPost: string[] = [];
+    const readScheduler = new ConcurrentReadScheduler(rateLimiter, {
+        concurrency: 4,
+        globalGapMs: 75,
+        bucketGapMs: 30,
+    });
     let abortedReason: string | undefined;
+    let authBlocked = false;
 
+    const validIds: string[] = [];
     for (const id of rawIds) {
         if (!isValidSnowflake(id)) {
             failedIds.push(id);
@@ -1811,11 +1884,17 @@ export async function resolveManualDmIds(
             continue;
         }
 
-        // 2. Read-only GET /channels/{id}
+        validIds.push(id);
+    }
+
+    // 2 & 3. Concurrent read-only GET /channels/{id} and GET /users/@me/dms/{id}
+    await runWithConcurrency(validIds, 4, undefined, async id => {
+        if (authBlocked) return;
+
         let handled = false;
         try {
-            const chRes = await rateLimiter.executeWithBackoff(
-                "search",
+            const chRes = await readScheduler.execute(
+                `manual_ch:${id}`,
                 () => RestAPI.get({ url: `/channels/${id}` })
             );
             const raw = chRes?.body;
@@ -1834,16 +1913,16 @@ export async function resolveManualDmIds(
             }
         } catch (err: any) {
             if (isCaptchaOrAuthBlockError(err)) {
+                authBlocked = true;
                 abortedReason = "Stopped early: Discord requested verification.";
-                break;
+                return;
             }
         }
-        if (handled) continue;
+        if (handled) return;
 
-        // 3. Read-only GET /users/@me/dms/{id}
         try {
-            const dmRes = await rateLimiter.executeWithBackoff(
-                "search",
+            const dmRes = await readScheduler.execute(
+                `manual_dm:${id}`,
                 () => RestAPI.get({ url: `/users/@me/dms/${id}` })
             );
             const raw = dmRes?.body;
@@ -1862,13 +1941,23 @@ export async function resolveManualDmIds(
             }
         } catch (err: any) {
             if (isCaptchaOrAuthBlockError(err)) {
+                authBlocked = true;
                 abortedReason = "Stopped early: Discord requested verification.";
-                break;
+                return;
             }
         }
-        if (handled) continue;
+        if (!handled) {
+            unresolvedForPost.push(id);
+        }
+    });
 
-        // 4. Rate-limited POST fallback only for explicit manual User IDs (strict cap <= 8)
+    // 4. Rate-limited POST fallback only for explicit manual User IDs (strict cap <= 8)
+    let postFallbackCount = 0;
+    for (const id of unresolvedForPost) {
+        if (authBlocked) {
+            failedIds.push(id);
+            continue;
+        }
         if (id === currentUserId || postFallbackCount >= MAX_MANUAL_DM_POSTS) {
             failedIds.push(id);
             if (postFallbackCount >= MAX_MANUAL_DM_POSTS) {
@@ -1915,8 +2004,8 @@ export async function resolveManualDmIds(
 }
 
 /**
- * Safely scans all selected DM / Group DM chats sequentially via direct channel
- * history endpoints with 429 rate-limit backoff, pause/resume, and cancellation.
+ * Scans all selected DM / Group DM chats in parallel (bounded concurrency across independent
+ * per-channel buckets) with header-aware rate pacing, 429 backoff, pause/resume, and cancellation.
  */
 export async function exportAllDirectMessageChats(
     channels: ChannelChoice[],
@@ -1955,6 +2044,12 @@ export async function exportAllDirectMessageChats(
 
     const limiterHooks = buildLimiterHooks(callbacks, () => progress);
     rateLimiter.resetPacing();
+    const concurrency = Math.min(5, Math.max(1, channels.length));
+    const readScheduler = new ConcurrentReadScheduler(rateLimiter, {
+        concurrency,
+        globalGapMs: 70,
+        bucketGapMs: 80,
+    });
     emitProgress({ currentItemLabel: channels[0]?.name });
 
     const emptyFilters: SearchFilters = {
@@ -1971,18 +2066,43 @@ export async function exportAllDirectMessageChats(
         searchMode: "channel_scan",
     };
 
-    try {
-        for (let i = 0; i < channels.length; i++) {
-            if (callbacks.signal?.aborted) throw new JobAbortedError();
-            const ch = channels[i];
-            const beforeCount = collected.length;
+    const channelMessagesList: ManagedMessage[][] = channels.map(() => []);
+    const channelSummariesArr: Array<ZipChannelSummary | undefined> = new Array(channels.length);
+    let completedChannels = 0;
+    let totalLoadedMsgs = 0;
+    let activeWorkers = 0;
 
-            callbacks.onLog(makeLog("info", `Scanning ${ch.name} (${i + 1}/${channels.length})...`));
-            emitProgress({
-                processed: i,
-                succeeded: collected.length,
-                currentItemLabel: `Chat ${i + 1}/${channels.length}: ${ch.name}`,
-            });
+    const assembleOrderedResults = () => {
+        collected.length = 0;
+        channelSummaries.length = 0;
+        for (let i = 0; i < channels.length; i++) {
+            const chMsgs = channelMessagesList[i];
+            if (chMsgs.length > 0) {
+                collected.push(...chMsgs);
+            }
+            const summary = channelSummariesArr[i];
+            if (summary) {
+                channelSummaries.push(summary);
+            } else if (chMsgs.length > 0) {
+                channelSummaries.push({
+                    channelId: channels[i].id,
+                    channelName: channels[i].name,
+                    messageCount: chMsgs.length,
+                    skippedReason: "Partial (cancelled)",
+                });
+            }
+        }
+    };
+
+    try {
+        callbacks.onLog(
+            makeLog("info", `Scanning ${channels.length} DM chat(s) in parallel (${concurrency} concurrent workers)...`)
+        );
+
+        await runWithConcurrency(channels, concurrency, callbacks.signal, async (ch, idx) => {
+            if (callbacks.signal?.aborted) throw new JobAbortedError();
+            activeWorkers++;
+            const localMessages = channelMessagesList[idx];
 
             try {
                 await fetchViaDirectChannelScan({
@@ -1992,65 +2112,81 @@ export async function exportAllDirectMessageChats(
                     filters: emptyFilters,
                     maxCap: Infinity,
                     rateLimiter,
+                    readScheduler,
                     limiterHooks,
                     seenIds,
-                    collected,
-                    callbacks,
-                    emitProgress: scanPatch => {
+                    collected: localMessages,
+                    callbacks: {
+                        signal: callbacks.signal,
+                        onProgress: callbacks.onProgress,
+                        onLog: callbacks.onLog,
+                        onMessagesBatch: batch => {
+                            totalLoadedMsgs += batch.length;
+                        },
+                    },
+                    emitProgress: () => {
                         emitProgress({
-                            processed: i,
-                            succeeded: collected.length,
-                            currentItemLabel: `Chat ${i + 1}/${channels.length}: ${scanPatch.currentItemLabel || ch.name}`,
+                            processed: completedChannels,
+                            succeeded: totalLoadedMsgs,
+                            currentItemLabel: `Scanning ${activeWorkers} active (${completedChannels}/${channels.length}) • ${totalLoadedMsgs.toLocaleString()} msgs`,
                         });
                     },
                 });
 
-                const countForChannel = collected.length - beforeCount;
+                activeWorkers = Math.max(0, activeWorkers - 1);
+                completedChannels++;
+
+                const countForChannel = localMessages.length;
                 let summaryName = ch.name;
                 if (!ch.isGroupDm && isPlaceholderChannelName(summaryName, ch.id) && countForChannel > 0) {
-                    const peerMsg = collected
-                        .slice(beforeCount)
-                        .find(m => m.authorId && m.authorId !== currentUserId && m.authorUsername && m.authorUsername !== "unknown");
+                    const peerMsg = localMessages.find(
+                        m => m.authorId && m.authorId !== currentUserId && m.authorUsername && m.authorUsername !== "unknown"
+                    );
                     if (peerMsg) {
                         summaryName = `DM: ${peerMsg.authorDisplayName || peerMsg.authorUsername}`;
-                        for (let k = beforeCount; k < collected.length; k++) {
-                            collected[k].channelName = summaryName;
+                        for (let k = 0; k < localMessages.length; k++) {
+                            localMessages[k].channelName = summaryName;
                         }
                     }
                 }
-                channelSummaries.push({
+                channelSummariesArr[idx] = {
                     channelId: ch.id,
                     channelName: summaryName,
                     messageCount: countForChannel,
+                };
+                if (countForChannel > 0 || channels.length <= 40) {
+                    callbacks.onLog(makeLog("success", `Loaded ${countForChannel} message(s) from ${summaryName}.`));
+                }
+                emitProgress({
+                    processed: completedChannels,
+                    succeeded: totalLoadedMsgs,
+                    currentItemLabel: `Scanning ${activeWorkers} active (${completedChannels}/${channels.length}) • ${totalLoadedMsgs.toLocaleString()} msgs`,
                 });
-                callbacks.onLog(makeLog("success", `Loaded ${countForChannel} message(s) from ${summaryName}.`));
             } catch (err: any) {
+                activeWorkers = Math.max(0, activeWorkers - 1);
                 if (err instanceof JobAbortedError || callbacks.signal?.aborted) {
-                    const partialForChannel = collected.length - beforeCount;
-                    if (partialForChannel > 0) {
-                        channelSummaries.push({
-                            channelId: ch.id,
-                            channelName: ch.name,
-                            messageCount: partialForChannel,
-                            skippedReason: "Partial (cancelled)",
-                        });
-                    }
                     throw new JobAbortedError();
                 }
 
+                completedChannels++;
                 const info = extractDiscordErrorInfo(err);
                 const reason = `Skipped (${info.status || info.code}: ${info.message})`;
-                channelSummaries.push({
+                channelSummariesArr[idx] = {
                     channelId: ch.id,
                     channelName: ch.name,
-                    messageCount: collected.length - beforeCount,
+                    messageCount: localMessages.length,
                     skippedReason: reason,
-                });
+                };
                 progress = { ...progress, skipped: progress.skipped + 1 };
                 callbacks.onLog(makeLog("warn", `${ch.name}: ${reason}`));
+                emitProgress({
+                    processed: completedChannels,
+                    succeeded: totalLoadedMsgs,
+                });
             }
-        }
+        });
 
+        assembleOrderedResults();
         emitProgress({
             phase: "completed",
             processed: channels.length,
@@ -2061,6 +2197,7 @@ export async function exportAllDirectMessageChats(
         return { messages: collected, channelSummaries, cancelled: false };
     } catch (err: any) {
         if (err instanceof JobAbortedError || callbacks.signal?.aborted) {
+            assembleOrderedResults();
             emitProgress({ phase: "cancelled", currentItemLabel: undefined });
             callbacks.onLog(makeLog("warn", `Stopped after loading ${collected.length} message(s).`));
             return { messages: collected, channelSummaries, cancelled: true };

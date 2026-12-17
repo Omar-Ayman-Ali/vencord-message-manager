@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+    ConcurrentReadScheduler,
     DEFAULT_RATE_LIMIT_CONFIG,
     estimateDurationMs,
     HARD_MIN_DELAY_MS,
     JobAbortedError,
     parseRateLimitError,
+    parseRateLimitHeaders,
+    RATE_LIMIT_PRESETS,
+    runWithConcurrency,
     SafeRateLimiter,
     sanitizeRateLimitConfig,
 } from "../messageManager/utils/rateLimiter";
@@ -233,5 +237,115 @@ describe("SafeRateLimiter", () => {
         // Instead of sleeping 15 * 600ms = 9000ms, 3 throttled wakeups (1800ms) satisfies the 1500ms gap
         assert.equal(wakeups, 3);
         assert.deepEqual(timestamps, [10_000, 11_800]);
+    });
+
+    it("paces deletes from request start so network RTT does not inflate delay, and provides a fast preset", async () => {
+        assert.equal(RATE_LIMIT_PRESETS.fast.deleteDelayMs, 1000);
+        assert.equal(RATE_LIMIT_PRESETS.fast.restBreakEnabled, false);
+
+        let time = 10_000;
+        const limiter = new SafeRateLimiter(
+            { deleteDelayMs: 1500, enableJitter: false, restBreakEnabled: false },
+            {
+                now: () => time,
+                sleep: async ms => {
+                    time += ms;
+                },
+                random: () => 0,
+                chunkMs: 10_000,
+            }
+        );
+
+        const starts: number[] = [];
+        for (let i = 0; i < 3; i++) {
+            await limiter.executeWithBackoff("delete", async () => {
+                starts.push(time);
+                time += 300; // Simulate 300ms HTTP DELETE RTT
+                return "ok";
+            });
+        }
+
+        // Request 2 & 3 start at exact 1500ms intervals despite 300ms network RTT
+        assert.deepEqual(starts, [10_000, 11_500, 13_000]);
+    });
+
+    it("uses Discord rate-limit headers to burst search tokens and proactively wait on reset", async () => {
+        const clock = createFakeClock();
+        const limiter = new SafeRateLimiter(
+            { searchDelayMs: 600, enableJitter: false },
+            { now: clock.now, sleep: clock.sleep, random: () => 0, chunkMs: 10_000 }
+        );
+
+        const hdr = parseRateLimitHeaders({
+            headers: {
+                "X-RateLimit-Remaining": "3",
+                "X-RateLimit-Reset-After": "1.25",
+                "X-RateLimit-Bucket": "abc",
+            },
+        });
+        assert.equal(hdr.remaining, 3);
+        assert.equal(hdr.resetAfterMs, 1250);
+        assert.equal(hdr.bucket, "abc");
+
+        const times: number[] = [];
+        let call = 0;
+        for (let i = 0; i < 3; i++) {
+            await limiter.executeWithBackoff("search", async () => {
+                call++;
+                times.push(clock.getTime());
+                if (call === 1) {
+                    return { status: 200, headers: { "x-ratelimit-remaining": "2", "x-ratelimit-reset-after": "2" } };
+                }
+                if (call === 2) {
+                    return { status: 200, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset-after": "1.5" } };
+                }
+                return { status: 200 };
+            });
+        }
+
+        // Call 2 bursts at +250ms (remaining > 0); Call 3 waits proactively 1500 + 80 = 1580ms (remaining === 0)
+        assert.deepEqual(times, [10_000, 10_250, 11_830]);
+    });
+
+    it("coordinates concurrent channel reads, per-bucket resets, 429 retries, and runWithConcurrency", async () => {
+        const clock = createFakeClock();
+        const limiter = new SafeRateLimiter(
+            { enableJitter: false, maxRetries: 3 },
+            { now: clock.now, sleep: clock.sleep, random: () => 0, chunkMs: 10_000 }
+        );
+        const scheduler = new ConcurrentReadScheduler(limiter, {
+            concurrency: 3,
+            globalGapMs: 50,
+            bucketGapMs: 60,
+        });
+
+        let attempts = 0;
+        const results: string[] = [];
+        await runWithConcurrency(["chA", "chB", "chA"], 3, undefined, async (ch, idx) => {
+            const res = await scheduler.execute(ch, async () => {
+                attempts++;
+                if (ch === "chB" && idx === 1 && attempts <= 2) {
+                    const err: any = new Error("Rate limited");
+                    err.status = 429;
+                    err.body = { retry_after: 0.4, global: false };
+                    throw err;
+                }
+                return `${ch}:${idx}`;
+            });
+            results.push(res);
+        });
+
+        assert.equal(results.length, 3);
+        assert.ok(results.includes("chA:0"));
+        assert.ok(results.includes("chB:1"));
+        assert.ok(results.includes("chA:2"));
+
+        // Verify AbortSignal stops runWithConcurrency cleanly
+        const ac = new AbortController();
+        ac.abort();
+        await assert.rejects(
+            () => runWithConcurrency(["x", "y"], 2, ac.signal, async () => undefined),
+            JobAbortedError
+        );
     });
 });

@@ -4,6 +4,7 @@ import { strFromU8, unzipSync } from "fflate";
 
 import type { ExportMetadata, ExportOptions, ManagedMessage } from "../messageManager/types";
 import {
+    bytesToBase64,
     exportMultiChatToSingleFile,
     exportToCsv,
     exportToHtml,
@@ -248,5 +249,45 @@ describe("exporters", () => {
         assert.ok(csvRes.content.startsWith("\uFEFFMessage ID,Timestamp"));
         assert.ok(csvRes.content.includes("ch-1"));
         assert.ok(csvRes.content.includes("ch-2"));
+    });
+
+    it("encodes bytesToBase64 identically to Buffer across chunk boundaries and deduplicates concurrent media fetches", async () => {
+        for (const len of [0, 1, 2, 3, 16382, 16383, 16384, 16385, 40_000]) {
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                bytes[i] = (i * 131 + 7) & 0xff;
+            }
+            assert.equal(bytesToBase64(bytes), Buffer.from(bytes).toString("base64"));
+        }
+
+        const sharedUrl = "https://cdn.discordapp.com/attachments/1/2/shared.png";
+        const dupMessages: ManagedMessage[] = [
+            {
+                ...SAMPLE_MESSAGES[0],
+                id: "m-dup-1",
+                attachments: [{ id: "a1", filename: "shared.png", url: sharedUrl, size: 10, contentType: "image/png" }],
+            },
+            {
+                ...SAMPLE_MESSAGES[1],
+                id: "m-dup-2",
+                attachments: [{ id: "a2", filename: "shared.png", url: sharedUrl, size: 10, contentType: "image/png" }],
+            },
+        ];
+
+        let fetchCount = 0;
+        const zipBytes = await exportToZip(
+            dupMessages,
+            { ...OPTIONS, splitByChannel: false, bundleMediaInZip: true },
+            META,
+            async () => {
+                fetchCount++;
+                return new Uint8Array([1, 2, 3, 4]);
+            }
+        );
+
+        assert.equal(fetchCount, 1);
+        const entries = unzipSync(zipBytes);
+        assert.ok(entries["media/m-dup-1_a1_shared.png"]);
+        assert.ok(entries["media/m-dup-2_a2_shared.png"]);
     });
 });

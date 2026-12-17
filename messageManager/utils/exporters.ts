@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { strToU8, zipSync } from "fflate";
+import { strToU8, type Zippable, zipSync } from "fflate";
 
 import type { ExportFormat, ExportMetadata, ExportOptions, ManagedMessage } from "../types";
 
@@ -707,14 +707,23 @@ function serializeByFormat(
 
 export type MediaDownloader = (url: string) => Promise<Uint8Array | null>;
 
+const MEDIA_FETCH_TIMEOUT_MS = 25_000;
+const MEDIA_DOWNLOAD_CONCURRENCY = 8;
+
 async function defaultMediaDownloader(url: string): Promise<Uint8Array | null> {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller
+        ? setTimeout(() => controller.abort(), MEDIA_FETCH_TIMEOUT_MS)
+        : undefined;
     try {
-        const res = await fetch(url);
+        const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
         if (!res.ok) return null;
         const buf = await res.arrayBuffer();
         return new Uint8Array(buf);
     } catch {
         return null;
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
     }
 }
 
@@ -741,8 +750,20 @@ const EXT_MIME_MAP: Record<string, string> = {
 };
 
 const MAX_TOTAL_INLINE_MEDIA_BYTES = 250 * 1024 * 1024;
+// 16383 = 3 * 5461: exact multiple of 3 bytes so each chunk encodes cleanly via btoa without mid-stream '=' padding.
+const BASE64_CHUNK_BYTES = 16383;
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
+    if (bytes.length === 0) return "";
+    if (typeof btoa === "function") {
+        const parts: string[] = [];
+        for (let i = 0; i < bytes.length; i += BASE64_CHUNK_BYTES) {
+            const slice = bytes.subarray(i, Math.min(i + BASE64_CHUNK_BYTES, bytes.length));
+            parts.push(btoa(String.fromCharCode.apply(null, slice as unknown as number[])));
+        }
+        return parts.join("");
+    }
+
     const chunks: string[] = [];
     let buf = "";
     for (let i = 0; i < bytes.length; i += 3) {
@@ -1753,43 +1774,104 @@ async function collectExportMedia(
 ): Promise<{ bundledCount: number; skipped: Array<{ messageId: string; filename: string; reason: string; }>; }> {
     const skipped: Array<{ messageId: string; filename: string; reason: string; }> = [];
     const attachments = sorted.flatMap(m => m.attachments.map(a => ({ messageId: m.id, flags: m.flags, att: a })));
+    if (attachments.length === 0) {
+        return { bundledCount: 0, skipped };
+    }
+
+    // Track duplicate URLs so identical files aren't downloaded multiple times, freeing references once consumed.
+    const urlTotalUses = new Map<string, number>();
+    for (const { att } of attachments) {
+        if (att.size > maxFileBytes) continue;
+        const url = att.url || att.proxyUrl;
+        if (!url || !/^https?:\/\//i.test(url)) continue;
+        urlTotalUses.set(url, (urlTotalUses.get(url) ?? 0) + 1);
+    }
+    const urlRemainingUses = new Map(urlTotalUses);
+
+    const sharedDownloads = new Map<string, Promise<Uint8Array | null>>();
+    const releaseSharedUse = (url: string) => {
+        if ((urlTotalUses.get(url) ?? 1) <= 1) return;
+        const left = (urlRemainingUses.get(url) ?? 1) - 1;
+        urlRemainingUses.set(url, left);
+        if (left <= 0) {
+            sharedDownloads.delete(url);
+        }
+    };
+
+    const fetchWithDedupe = async (url: string): Promise<Uint8Array | null> => {
+        const totalUses = urlTotalUses.get(url) ?? 1;
+        if (totalUses <= 1) {
+            return mediaDownloader(url);
+        }
+        let promise = sharedDownloads.get(url);
+        if (!promise) {
+            promise = mediaDownloader(url);
+            sharedDownloads.set(url, promise);
+        }
+        try {
+            return await promise;
+        } finally {
+            releaseSharedUse(url);
+        }
+    };
+
+    let nextIndex = 0;
     let done = 0;
     let totalBytes = 0;
     let bundledCount = 0;
+    const workerCount = Math.min(MEDIA_DOWNLOAD_CONCURRENCY, attachments.length);
 
-    for (const { messageId, flags, att } of attachments) {
-        done++;
-        onProgress?.(`Downloading ${att.filename}`, done, attachments.length);
+    const runWorker = async () => {
+        while (nextIndex < attachments.length) {
+            const idx = nextIndex++;
+            if (idx >= attachments.length) break;
+            const { messageId, flags, att } = attachments[idx];
 
-        if (att.size > maxFileBytes) {
-            skipped.push({ messageId, filename: att.filename, reason: "Exceeds per-file size limit" });
-            continue;
-        }
-        const url = att.url || att.proxyUrl;
-        if (!url || !/^https?:\/\//i.test(url)) {
-            skipped.push({ messageId, filename: att.filename, reason: "No valid HTTP URL" });
-            continue;
-        }
+            if (att.size > maxFileBytes) {
+                done++;
+                onProgress?.(`Skipped ${att.filename}`, done, attachments.length);
+                skipped.push({ messageId, filename: att.filename, reason: "Exceeds per-file size limit" });
+                continue;
+            }
+            const url = att.url || att.proxyUrl;
+            if (!url || !/^https?:\/\//i.test(url)) {
+                done++;
+                onProgress?.(`Skipped ${att.filename}`, done, attachments.length);
+                skipped.push({ messageId, filename: att.filename, reason: "No valid HTTP URL" });
+                continue;
+            }
+            if (totalBytes >= maxTotalBytes) {
+                releaseSharedUse(url);
+                done++;
+                onProgress?.(`Skipped ${att.filename}`, done, attachments.length);
+                skipped.push({ messageId, filename: att.filename, reason: "Exceeds total inline media budget" });
+                continue;
+            }
 
-        const bytes = await mediaDownloader(url);
-        if (!bytes) {
-            skipped.push({ messageId, filename: att.filename, reason: "Fetch failed" });
-            continue;
-        }
-        if (bytes.byteLength > maxFileBytes) {
-            skipped.push({ messageId, filename: att.filename, reason: "Downloaded size exceeds per-file limit" });
-            continue;
-        }
-        if (totalBytes + bytes.byteLength > maxTotalBytes) {
-            skipped.push({ messageId, filename: att.filename, reason: "Exceeds total inline media budget" });
-            continue;
-        }
+            const bytes = await fetchWithDedupe(url);
+            done++;
+            onProgress?.(`Downloading ${att.filename}`, done, attachments.length);
 
-        totalBytes += bytes.byteLength;
-        bundledCount++;
-        onAccepted?.(messageId, flags, att, bytes);
-    }
+            if (!bytes) {
+                skipped.push({ messageId, filename: att.filename, reason: "Fetch failed" });
+                continue;
+            }
+            if (bytes.byteLength > maxFileBytes) {
+                skipped.push({ messageId, filename: att.filename, reason: "Downloaded size exceeds per-file limit" });
+                continue;
+            }
+            if (totalBytes + bytes.byteLength > maxTotalBytes) {
+                skipped.push({ messageId, filename: att.filename, reason: "Exceeds total inline media budget" });
+                continue;
+            }
 
+            totalBytes += bytes.byteLength;
+            bundledCount++;
+            onAccepted?.(messageId, flags, att, bytes);
+        }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     return { bundledCount, skipped };
 }
 
@@ -1891,7 +1973,7 @@ export async function exportToZip(
     channelSummary?: ZipChannelSummary[]
 ): Promise<Uint8Array> {
     const sorted = sortChronological(messages);
-    const files: Record<string, Uint8Array> = {};
+    const files: Zippable = {};
     const innerExt = options.innerZipFormat;
 
     let mediaSkipped: Array<{ messageId: string; filename: string; reason: string; }> = [];
@@ -1910,7 +1992,8 @@ export async function exportToZip(
             (messageId, _flags, att, bytes) => {
                 const safeName = sanitizeFilename(att.filename, "attachment");
                 const relRootPath = `media/${messageId}_${att.id}_${safeName}`;
-                files[relRootPath] = bytes;
+                // Store already-compressed binary media without wasted DEFLATE passes.
+                files[relRootPath] = [bytes, { level: 0 }];
 
                 const key = getMediaAttachmentKey(messageId, att.id);
                 rootMediaMap.set(key, relRootPath);
@@ -1990,5 +2073,5 @@ export async function exportToZip(
         )
     );
 
-    return zipSync(files, { level: 6 });
+    return zipSync(files, { level: 1 });
 }

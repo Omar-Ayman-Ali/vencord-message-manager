@@ -118,7 +118,7 @@ export interface ClientFilters {
     beforeDate: string;
 }
 
-export type RateLimitPreset = "standard" | "conservative" | "ultraSafe" | "custom";
+export type RateLimitPreset = "fast" | "standard" | "conservative" | "ultraSafe" | "custom";
 
 export interface RateLimitConfig {
     deleteDelayMs: number;
