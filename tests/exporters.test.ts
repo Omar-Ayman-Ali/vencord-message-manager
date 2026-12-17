@@ -1,0 +1,252 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { strFromU8, unzipSync } from "fflate";
+
+import type { ExportMetadata, ExportOptions, ManagedMessage } from "../messageManager/types";
+import {
+    exportMultiChatToSingleFile,
+    exportToCsv,
+    exportToHtml,
+    exportToJson,
+    exportToTxt,
+    exportToZip,
+    type ZipChannelSummary,
+} from "../messageManager/utils/exporters";
+
+const SAMPLE_MESSAGES: ManagedMessage[] = [
+    {
+        id: "1001",
+        channelId: "ch-1",
+        channelName: "general",
+        guildId: "g-1",
+        authorId: "u-1",
+        authorUsername: "alice",
+        authorDisplayName: "Alice <Admin>",
+        content: 'Hello "world",\nNext line <script>alert(1)</script>',
+        timestamp: "2026-02-01T10:00:00.000Z",
+        editedTimestamp: null,
+        type: 0,
+        pinned: true,
+        attachments: [
+            {
+                id: "att-1",
+                filename: "pic.png",
+                url: "https://cdn.discordapp.com/attachments/1/2/pic.png",
+                size: 128,
+                contentType: "image/png",
+            },
+            {
+                id: "att-2",
+                filename: "huge.bin",
+                url: "https://cdn.discordapp.com/attachments/1/2/huge.bin",
+                size: 50 * 1024 * 1024,
+            },
+            {
+                id: "att-3",
+                filename: "clip.mp4",
+                url: "https://cdn.discordapp.com/attachments/1/2/clip.mp4",
+                size: 256,
+                contentType: "video/mp4",
+            },
+            {
+                id: "att-4",
+                filename: "voice-message.ogg",
+                url: "https://cdn.discordapp.com/attachments/1/2/voice-message.ogg",
+                size: 512,
+                contentType: "audio/ogg",
+                durationSecs: 14.2,
+            },
+        ],
+        flags: 8192,
+        embeds: [{ title: "Example", description: "<b>desc</b>", url: "https://example.com" }],
+        reactions: [{ emojiName: "🔥", count: 3 }],
+        mentionIds: [],
+        mentionRoles: [],
+        mentionEveryone: false,
+        stickerCount: 0,
+        source: "api",
+    },
+    {
+        id: "1002",
+        channelId: "ch-2",
+        channelName: "random",
+        guildId: "g-1",
+        authorId: "u-2",
+        authorUsername: "bob",
+        content: "Second channel message",
+        timestamp: "2026-02-01T11:00:00.000Z",
+        editedTimestamp: "2026-02-01T11:05:00.000Z",
+        type: 0,
+        pinned: false,
+        attachments: [],
+        embeds: [],
+        reactions: [],
+        mentionIds: [],
+        mentionRoles: [],
+        mentionEveryone: false,
+        stickerCount: 0,
+        source: "api",
+    },
+];
+
+const META: ExportMetadata = {
+    exportedAt: "2026-02-02T00:00:00.000Z",
+    title: "Test Export",
+    scopeLabel: "Test Server",
+    totalMessages: 2,
+    exportedBy: "alice",
+};
+
+const OPTIONS: ExportOptions = {
+    format: "zip",
+    innerZipFormat: "html",
+    htmlTheme: "dark",
+    includeEmbeds: true,
+    includeReactions: true,
+    includeAttachmentsMetadata: true,
+    splitByChannel: true,
+    bundleMediaInZip: true,
+    maxMediaSizeMb: 5,
+};
+
+describe("exporters", () => {
+    it("renders images, videos, and voice messages and escapes HTML/XSS payloads", () => {
+        const html = exportToHtml(SAMPLE_MESSAGES, OPTIONS, META);
+        assert.equal(html.includes("<script>alert(1)</script>"), false);
+        assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert.ok(html.includes("&lt;Admin&gt;"));
+        assert.ok(html.includes('data-theme="dark"'));
+        assert.ok(html.includes("<video class=\"att-video\" controls"));
+        assert.ok(html.includes("<audio class=\"att-audio\" controls"));
+        assert.ok(html.includes("🎤 Voice Message"));
+        assert.ok(html.includes("0:14"));
+        assert.ok(html.includes('id="msg-1001"'));
+        assert.ok(html.includes("jumpToMessage"));
+        assert.ok(html.includes("backToSearchBtn"));
+        assert.ok(html.includes("msg-jump-highlight"));
+    });
+
+    it("generates valid JSON, UTF-8 BOM RFC-4180 CSV, and readable TXT", () => {
+        const jsonParsed = JSON.parse(exportToJson(SAMPLE_MESSAGES, META));
+        assert.equal(jsonParsed.messages.length, 2);
+        assert.equal(jsonParsed.metadata.totalMessages, 2);
+
+        const csv = exportToCsv(SAMPLE_MESSAGES);
+        assert.ok(csv.startsWith("\uFEFFMessage ID,Timestamp"));
+        assert.ok(csv.includes('"Hello ""world"",\nNext line <script>alert(1)</script>"'));
+
+        const txt = exportToTxt(SAMPLE_MESSAGES, META);
+        assert.ok(txt.includes("Test Export"));
+        assert.ok(txt.includes("[#general]"));
+        assert.ok(txt.includes("[PINNED]"));
+    });
+
+    it("bundles split channel transcripts, Discord-style index.html, manifest, and media into a valid ZIP", async () => {
+        const zipBytes = await exportToZip(
+            SAMPLE_MESSAGES,
+            OPTIONS,
+            META,
+            async url => {
+                if (url.endsWith("pic.png")) return new Uint8Array([1, 2, 3, 4]);
+                if (url.endsWith("clip.mp4")) return new Uint8Array([5, 6, 7, 8]);
+                if (url.endsWith("voice-message.ogg")) return new Uint8Array([9, 10, 11]);
+                return null;
+            }
+        );
+
+        const entries = unzipSync(zipBytes);
+        const names = Object.keys(entries);
+        assert.ok(names.includes("index.html"));
+        assert.ok(names.includes("channels/general_ch-1.html"));
+        assert.ok(names.includes("channels/random_ch-2.html"));
+        assert.ok(names.includes("media/1001_att-1_pic.png"));
+        assert.ok(names.includes("media/1001_att-3_clip.mp4"));
+        assert.ok(names.includes("media/1001_att-4_voice-message.ogg"));
+        assert.ok(names.includes("manifest.json"));
+
+        const channelHtml = strFromU8(entries["channels/general_ch-1.html"]);
+        assert.ok(channelHtml.includes("../media/1001_att-1_pic.png"));
+        assert.ok(channelHtml.includes("../media/1001_att-3_clip.mp4"));
+        assert.ok(channelHtml.includes("../media/1001_att-4_voice-message.ogg"));
+
+        const indexHtml = strFromU8(entries["index.html"]);
+        assert.ok(indexHtml.includes("mm-archive-data"));
+        assert.ok(indexHtml.includes("media/1001_att-4_voice-message.ogg"));
+        assert.equal(indexHtml.includes("</script>"), true);
+        assert.equal(indexHtml.includes("<script>alert(1)</script>"), false);
+
+        const manifest = JSON.parse(strFromU8(entries["manifest.json"]));
+        assert.equal(manifest.mediaBundledCount, 3);
+        assert.equal(manifest.mediaSkipped.length, 1);
+        assert.equal(manifest.mediaSkipped[0].filename, "huge.bin");
+        assert.equal(manifest.channels.length, 2);
+    });
+
+    it("exports all chats into one self-contained HTML file with embedded media or single TXT/JSON/CSV files", async () => {
+        const summaries: ZipChannelSummary[] = [
+            { channelId: "ch-1", channelName: "DM: Alice", messageCount: 1 },
+            { channelId: "ch-2", channelName: "DM: Bob", messageCount: 1 },
+        ];
+
+        const htmlRes = await exportMultiChatToSingleFile(
+            SAMPLE_MESSAGES,
+            summaries,
+            { ...OPTIONS, format: "html", innerZipFormat: "html", splitByChannel: false },
+            META,
+            async url => {
+                if (url.endsWith("pic.png")) return new Uint8Array([137, 80, 78, 71]);
+                if (url.endsWith("clip.mp4")) return new Uint8Array([0, 0, 0, 24]);
+                if (url.endsWith("voice-message.ogg")) return new Uint8Array([79, 103, 103, 83]);
+                return null;
+            }
+        );
+
+        assert.equal(htmlRes.extension, "html");
+        assert.equal(htmlRes.mediaEmbeddedCount, 3);
+        assert.equal(htmlRes.mediaSkippedCount, 1);
+        assert.ok(htmlRes.content.includes("data:image/png;base64,"));
+        assert.ok(htmlRes.content.includes("data:video/mp4;base64,"));
+        assert.ok(htmlRes.content.includes("data:audio/ogg;base64,"));
+        assert.ok(htmlRes.content.includes("All Chats Combined"));
+        assert.ok(htmlRes.content.includes("__ALL__"));
+        assert.ok(htmlRes.content.includes("jumpToMessage"));
+        assert.ok(htmlRes.content.includes("backToSearchBtn"));
+        assert.ok(htmlRes.content.includes("msg-jump-highlight"));
+        assert.ok(htmlRes.content.includes("search-hit"));
+        assert.ok(htmlRes.content.includes('"channelId":"ch-1"'));
+        assert.equal(htmlRes.content.includes("<script>alert(1)</script>"), false);
+
+        const txtRes = await exportMultiChatToSingleFile(
+            SAMPLE_MESSAGES,
+            summaries,
+            { ...OPTIONS, format: "txt", innerZipFormat: "txt", splitByChannel: false, bundleMediaInZip: false },
+            META
+        );
+        assert.equal(txtRes.extension, "txt");
+        assert.ok(txtRes.content.includes("======== DM: Alice (1 messages) ========"));
+        assert.ok(txtRes.content.includes("======== DM: Bob (1 messages) ========"));
+
+        const jsonRes = await exportMultiChatToSingleFile(
+            SAMPLE_MESSAGES,
+            summaries,
+            { ...OPTIONS, format: "json", innerZipFormat: "json", splitByChannel: false, bundleMediaInZip: false },
+            META
+        );
+        assert.equal(jsonRes.extension, "json");
+        const jsonParsed = JSON.parse(jsonRes.content);
+        assert.equal(jsonParsed.metadata.totalMessages, 2);
+        assert.equal(jsonParsed.channels.length, 2);
+        assert.equal(jsonParsed.messages.length, 2);
+
+        const csvRes = await exportMultiChatToSingleFile(
+            SAMPLE_MESSAGES,
+            summaries,
+            { ...OPTIONS, format: "csv", innerZipFormat: "csv", splitByChannel: false, bundleMediaInZip: false },
+            META
+        );
+        assert.equal(csvRes.extension, "csv");
+        assert.ok(csvRes.content.startsWith("\uFEFFMessage ID,Timestamp"));
+        assert.ok(csvRes.content.includes("ch-1"));
+        assert.ok(csvRes.content.includes("ch-2"));
+    });
+});
