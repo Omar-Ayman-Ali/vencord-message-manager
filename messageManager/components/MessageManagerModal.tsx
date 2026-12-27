@@ -274,11 +274,11 @@ function MessageManagerModalContent({
     }, [resolvedSomeoneId, members]);
 
     const loadButtonLabel = useMemo(() => {
-        if (fromMode === "me") return "Load My Messages";
+        if (fromMode === "me") return "Load my messages";
         if (fromMode === "someone") {
-            return resolvedSomeoneId ? `Load from ${someoneLabel}` : "Pick @someone";
+            return resolvedSomeoneId ? `Load from ${someoneLabel}` : "Pick someone";
         }
-        return "Load All Messages";
+        return "Load all messages";
     }, [fromMode, resolvedSomeoneId, someoneLabel]);
 
     const canLoadPrimary = fromMode !== "someone" || Boolean(resolvedSomeoneId);
@@ -376,7 +376,7 @@ function MessageManagerModalContent({
         if (autoRunInBackground && !options.dryRun) {
             handleCloseModal(true);
             showToast({
-                text: "Mass Delete running in the background — you can speak in other DMs freely.",
+                text: "Deleting in the background. You can keep chatting.",
                 variant: "success",
             });
         }
@@ -397,13 +397,17 @@ function MessageManagerModalContent({
         });
     }, []);
 
+    // All DMs has its own controls. Keep the toolbar there only while a fetch can still be stopped.
+    const isFetching = isJobActive && activeJob?.kind === "fetch";
+    const showToolbar = activeTab !== "all_dms" || isFetching;
+
     return (
         <Modal
             {...rootProps}
             onClose={() => handleCloseModal(false)}
             size="xl"
-            title="MessageManager"
-            subtitle={`${effectiveScopeLabel} • Safe pacing: 1 delete per ${(rateLimitConfig.deleteDelayMs / 1000).toFixed(1)}s`}
+            title="Message Manager"
+            subtitle={`${effectiveScopeLabel} · Safe pacing: 1 delete every ${(rateLimitConfig.deleteDelayMs / 1000).toFixed(1)}s`}
             input={
                 <TabBar
                     type="top"
@@ -416,120 +420,120 @@ function MessageManagerModalContent({
                         Messages ({filteredMessages.length})
                     </TabBar.Item>
                     <TabBar.Item id="purge" className="vc-mm-tabItem">
-                        Mass Delete{selectedIds.size > 0 ? ` (${selectedIds.size})` : ""}
+                        Mass delete{selectedIds.size > 0 ? ` (${selectedIds.size})` : ""}
                     </TabBar.Item>
                     <TabBar.Item id="all_dms" className="vc-mm-tabItem">
                         All DMs
                     </TabBar.Item>
                     <TabBar.Item id="tools" className="vc-mm-tabItem">
-                        Export & Tools
+                        Export & tools
                     </TabBar.Item>
                 </TabBar>
             }
         >
             <div className="vc-mm-root">
-                <div className="vc-mm-toolbar">
-                    <span className="vc-mm-chip" style={{ fontSize: 12, padding: "5px 10px" }}>
-                        {effectiveScopeLabel}
-                    </span>
+                {showToolbar && (
+                    <div className="vc-mm-toolbar">
+                        <span className="vc-mm-chip vc-mm-scope-chip" title={effectiveScopeLabel} dir="auto">
+                            {effectiveScopeLabel}
+                        </span>
 
-                    <Button
-                        size="small"
-                        variant="secondary"
-                        disabled={isJobActive}
-                        onClick={() => setShowChatPicker(v => !v)}
-                    >
-                        {showChatPicker ? "Done" : "Change Chat"}
-                    </Button>
-
-                    <input
-                        className="vc-mm-input"
-                        style={{ flex: 1, minWidth: 160 }}
-                        type="text"
-                        value={clientFilters.text}
-                        onChange={e => setClientFilters(prev => ({ ...prev, text: e.target.value }))}
-                        placeholder="Filter loaded messages..."
-                    />
-
-                    {isJobActive && activeJob?.kind === "fetch" ? (
-                        <Button size="small" variant="dangerPrimary" onClick={cancelActiveJob}>
-                            Stop ({messages.length.toLocaleString()})
-                        </Button>
-                    ) : (
                         <Button
                             size="small"
-                            variant="primary"
-                            disabled={isJobActive || !canLoadPrimary}
-                            onClick={handleLoadPrimary}
+                            variant="secondary"
+                            disabled={isJobActive}
+                            aria-expanded={showChatPicker}
+                            onClick={() => setShowChatPicker(v => !v)}
                         >
-                            {loadButtonLabel}
+                            {showChatPicker ? "Done" : "Change chat"}
                         </Button>
-                    )}
-                </div>
 
-                <div className="vc-mm-row" style={{ padding: "0 2px" }}>
-                    <span className="vc-mm-label">From:</span>
-                    <div className="vc-mm-pill-group">
-                        <button
-                            type="button"
-                            className={`vc-mm-pill ${fromMode === "everyone" ? "vc-mm-pill-active" : ""}`}
-                            disabled={isJobActive}
-                            onClick={() => setFromMode("everyone")}
-                        >
-                            Everyone
-                        </button>
-                        <button
-                            type="button"
-                            className={`vc-mm-pill ${fromMode === "me" ? "vc-mm-pill-active" : ""}`}
-                            disabled={isJobActive}
-                            onClick={() => setFromMode("me")}
-                        >
-                            Only Me
-                        </button>
-                        <button
-                            type="button"
-                            className={`vc-mm-pill ${fromMode === "someone" ? "vc-mm-pill-active" : ""}`}
-                            disabled={isJobActive}
-                            onClick={() => setFromMode("someone")}
-                        >
-                            @Someone
-                        </button>
+                        <input
+                            className="vc-mm-input vc-mm-toolbar-filter"
+                            type="search"
+                            dir="auto"
+                            value={clientFilters.text}
+                            onChange={e => setClientFilters(prev => ({ ...prev, text: e.target.value }))}
+                            placeholder="Filter loaded messages..."
+                            aria-label="Filter loaded messages"
+                        />
+
+                        {isFetching && activeTab !== "messages" ? (
+                            <Button size="small" variant="dangerSecondary" onClick={cancelActiveJob}>
+                                Stop loading ({messages.length.toLocaleString()})
+                            </Button>
+                        ) : (
+                            <Button
+                                size="small"
+                                variant={activeTab === "purge" ? "secondary" : "primary"}
+                                disabled={isJobActive || !canLoadPrimary}
+                                onClick={handleLoadPrimary}
+                            >
+                                {isFetching ? "Loading…" : loadButtonLabel}
+                            </Button>
+                        )}
                     </div>
-                    {fromMode === "someone" && (
-                        <>
-                            <div style={{ minWidth: 220, flex: 1 }}>
-                                <SearchableSelect
-                                    options={members.map(m => ({ value: m.id, label: m.label }))}
-                                    value={selectedMemberId}
-                                    placeholder={`Pick member (${members.length} cached)...`}
-                                    maxVisibleItems={6}
-                                    closeOnSelect
-                                    clearable
-                                    isDisabled={isJobActive}
-                                    onChange={val => {
-                                        setSelectedMemberId(val ?? "");
-                                        if (val) setCustomAuthorInput("");
-                                    }}
-                                />
-                            </div>
-                            <input
-                                className="vc-mm-input"
-                                style={{ width: 200 }}
-                                type="text"
-                                disabled={isJobActive}
-                                value={customAuthorInput}
-                                onChange={e => setCustomAuthorInput(e.target.value)}
-                                placeholder="Or @mention / User ID..."
-                            />
-                        </>
-                    )}
-                </div>
+                )}
 
-                {showChatPicker && (
+                {showToolbar && (activeTab === "messages" || !canLoadPrimary) && (
+                    <div className="vc-mm-row" style={{ padding: "0 2px" }}>
+                        <span className="vc-mm-label">Load from</span>
+                        <div className="vc-mm-pill-group" role="group" aria-label="Load messages from">
+                            {([
+                                ["everyone", "Everyone"],
+                                ["me", "Only me"],
+                                ["someone", "Someone"],
+                            ] as const).map(([key, label]) => (
+                                <button
+                                    key={key}
+                                    type="button"
+                                    aria-pressed={fromMode === key}
+                                    className={`vc-mm-pill ${fromMode === key ? "vc-mm-pill-active" : ""}`}
+                                    disabled={isJobActive}
+                                    onClick={() => setFromMode(key)}
+                                >
+                                    {label}
+                                </button>
+                            ))}
+                        </div>
+                        {fromMode === "someone" && (
+                            <>
+                                <div style={{ minWidth: 220, flex: 1 }}>
+                                    <SearchableSelect
+                                        options={members.map(m => ({ value: m.id, label: m.label }))}
+                                        value={selectedMemberId}
+                                        placeholder={`Pick member (${members.length} cached)...`}
+                                        maxVisibleItems={6}
+                                        closeOnSelect
+                                        clearable
+                                        isDisabled={isJobActive}
+                                        onChange={val => {
+                                            setSelectedMemberId(val ?? "");
+                                            if (val) setCustomAuthorInput("");
+                                        }}
+                                    />
+                                </div>
+                                <input
+                                    className="vc-mm-input"
+                                    style={{ width: 200 }}
+                                    type="text"
+                                    disabled={isJobActive}
+                                    value={customAuthorInput}
+                                    onChange={e => setCustomAuthorInput(e.target.value)}
+                                    placeholder="Or @mention / User ID..."
+                                    aria-label="Mention or user ID"
+                                />
+                            </>
+                        )}
+                    </div>
+                )}
+
+                {showChatPicker && showToolbar && (
                     <div className="vc-mm-card">
                         <div className="vc-mm-pill-group">
                             <button
                                 type="button"
+                                aria-pressed={scopeMode === "current_channel"}
                                 className={`vc-mm-pill ${scopeMode === "current_channel" ? "vc-mm-pill-active" : ""}`}
                                 onClick={() => {
                                     setCustomScopeLabel(null);
@@ -540,23 +544,25 @@ function MessageManagerModalContent({
                             </button>
                             <button
                                 type="button"
+                                aria-pressed={scopeMode === "guild"}
                                 className={`vc-mm-pill ${scopeMode === "guild" ? "vc-mm-pill-active" : ""}`}
                                 onClick={() => {
                                     setCustomScopeLabel(null);
                                     setScopeMode("guild");
                                 }}
                             >
-                                Entire Server
+                                Entire server
                             </button>
                             <button
                                 type="button"
+                                aria-pressed={scopeMode === "dm"}
                                 className={`vc-mm-pill ${scopeMode === "dm" ? "vc-mm-pill-active" : ""}`}
                                 onClick={() => {
                                     setCustomScopeLabel(null);
                                     setScopeMode("dm");
                                 }}
                             >
-                                Direct Message
+                                Direct message
                             </button>
                             <button
                                 type="button"
@@ -628,7 +634,7 @@ function MessageManagerModalContent({
                     <ErrorBoundary>
                         {activeJob?.kind === "fetch" && activeTab === "messages" && (
                             <JobDashboard
-                                title="Loading Chat Messages"
+                                title="Loading messages"
                                 progress={activeJob}
                                 logs={logs}
                                 isPaused={isPaused}
@@ -722,9 +728,9 @@ function MessageManagerModalContent({
 
                                 <div className="vc-mm-card">
                                     <div className="vc-mm-between">
-                                        <Span size="sm"><strong>Detailed Analytics</strong></Span>
+                                        <Span size="sm"><strong>Detailed analytics</strong></Span>
                                         <Button size="small" variant="secondary" onClick={() => setShowAnalytics(v => !v)}>
-                                            {showAnalytics ? "Hide" : "Show Charts"}
+                                            {showAnalytics ? "Hide" : "Show charts"}
                                         </Button>
                                     </div>
                                     {showAnalytics && (
@@ -734,9 +740,9 @@ function MessageManagerModalContent({
 
                                 <div className="vc-mm-card">
                                     <div className="vc-mm-between">
-                                        <Span size="sm"><strong>Bulk Edit Own Messages</strong></Span>
+                                        <Span size="sm"><strong>Bulk edit your messages</strong></Span>
                                         <Button size="small" variant="secondary" onClick={() => setShowBulkEdit(v => !v)}>
-                                            {showBulkEdit ? "Hide" : "Open Bulk Edit"}
+                                            {showBulkEdit ? "Hide" : "Open bulk edit"}
                                         </Button>
                                     </div>
                                     {showBulkEdit && (
@@ -762,7 +768,7 @@ function MessageManagerModalContent({
 
                                 <div className="vc-mm-card">
                                     <div className="vc-mm-between">
-                                        <Span size="sm"><strong>Discord Data Package (.zip)</strong></Span>
+                                        <Span size="sm"><strong>Discord data package (.zip)</strong></Span>
                                         <Button size="small" variant="secondary" onClick={() => setShowDataPackage(v => !v)}>
                                             {showDataPackage ? "Hide" : "Import ZIP"}
                                         </Button>

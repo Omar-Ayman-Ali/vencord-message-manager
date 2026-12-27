@@ -129,6 +129,23 @@ function getRightStatusText(job: JobProgress): string {
     }
 }
 
+function getFinishedHeadline(job: JobProgress, scopeLabel: string): string {
+    const noun = job.kind === "purge"
+        ? "Delete"
+        : job.kind === "bulk_edit"
+            ? "Edit"
+            : job.kind === "export"
+                ? "Export"
+                : job.kind === "discover_dms"
+                    ? "Scan"
+                    : "Load";
+    const outcome = job.phase === "completed" ? "finished" : job.phase === "cancelled" ? "stopped" : "failed";
+    const label = scopeLabel.trim();
+    return label && job.kind !== "export" && job.kind !== "discover_dms"
+        ? `${noun} ${outcome} • ${label}`
+        : `${noun} ${outcome}`;
+}
+
 function BackgroundJobOverlayContent() {
     const state = useBackgroundJobState();
     const job = state.activeJob;
@@ -149,6 +166,7 @@ function BackgroundJobOverlayContent() {
                     className="vc-mm-bg-chipBtn"
                     onClick={toggleFloatingPillCollapsed}
                     title="Expand background progress"
+                    dir="auto"
                 >
                     {getCollapsedText(job, isActive)}
                 </button>
@@ -156,11 +174,20 @@ function BackgroundJobOverlayContent() {
                     type="button"
                     className="vc-mm-bg-iconBtn"
                     onClick={() => openMessageManagerModal({ resumeJob: true })}
-                    title="Open MessageManager"
-                    aria-label="Open MessageManager"
+                    title="Open Message Manager"
+                    aria-label="Open Message Manager"
                 >
                     ↗
                 </button>
+                {isActive && (
+                    <button
+                        type="button"
+                        className="vc-mm-bg-btn vc-mm-bg-btn-danger"
+                        onClick={cancelActiveJob}
+                    >
+                        Stop
+                    </button>
+                )}
             </div>
         );
     }
@@ -180,7 +207,9 @@ function BackgroundJobOverlayContent() {
             ? `${job.succeeded.toLocaleString()} DMs found`
             : `${job.processed.toLocaleString()} / ${job.total.toLocaleString()} (${percent}%)`;
 
-    const headline = formatJobHeadline(job.kind, job, state.jobScopeLabel);
+    const headline = isActive
+        ? formatJobHeadline(job.kind, job, state.jobScopeLabel)
+        : getFinishedHeadline(job, state.jobScopeLabel);
     const subDetail = job.kind === "export" && state.exportPackingStatus
         ? state.exportPackingStatus
         : job.currentItemLabel;
@@ -190,7 +219,7 @@ function BackgroundJobOverlayContent() {
             <div className="vc-mm-bg-header">
                 <div className="vc-mm-bg-titleRow">
                     <span className={dotClass} />
-                    <span className="vc-mm-bg-title" title={headline}>{headline}</span>
+                    <span className="vc-mm-bg-title" title={headline} dir="auto">{headline}</span>
                 </div>
                 <div className="vc-mm-bg-headerBtns">
                     <button
@@ -226,7 +255,7 @@ function BackgroundJobOverlayContent() {
             </div>
 
             {subDetail && (
-                <div className="vc-mm-bg-subdetail" title={subDetail}>
+                <div className="vc-mm-bg-subdetail" title={subDetail} dir="auto">
                     {subDetail}
                 </div>
             )}
@@ -247,7 +276,7 @@ function BackgroundJobOverlayContent() {
                                 className="vc-mm-bg-btn"
                                 onClick={skipRestBreak}
                             >
-                                Skip Break
+                                Skip break
                             </button>
                         )}
                         <button

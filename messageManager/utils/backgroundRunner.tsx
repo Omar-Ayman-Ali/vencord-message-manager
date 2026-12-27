@@ -932,9 +932,9 @@ export function promptQuickBackgroundPurge(
     openModal(props => (
         <ConfirmModal
             {...props}
-            title="Purge Your Messages in Background?"
-            subtitle="Deleted messages cannot be recovered by Discord."
-            confirmText="Start Background Purge"
+            title={`Delete all your messages in ${scopeLabel}?`}
+            subtitle="This can't be undone. Discord cannot restore deleted messages."
+            confirmText="Delete my messages"
             cancelText="Cancel"
             variant="critical"
             onConfirm={() => {
@@ -945,14 +945,13 @@ export function promptQuickBackgroundPurge(
                 void startQuickBackgroundPurge(scope, scopeLabel);
             }}
         >
-            <div className="vc-mm-card">
+            <div className="vc-mm-card vc-mm-card-danger">
                 <Span size="sm">
-                    This will load and delete <strong>only your own messages</strong> in{" "}
-                    <strong>{scopeLabel}</strong> at a safe pacing of{" "}
-                    <strong>1 per {delaySec}s</strong> (+ jitter & 429 protection).
+                    Loads your history in <strong dir="auto">{scopeLabel}</strong>, then deletes{" "}
+                    <strong>every message you wrote there</strong>. Other people's messages stay.
                 </Span>
                 <Span size="xs" className="vc-mm-msg-muted">
-                    Runs quietly in the background with a small corner progress widget so you can switch DMs and keep chatting.
+                    One every {delaySec}s (plus jitter and rate limit protection). Runs in the background. Stop it from the corner widget.
                 </Span>
             </div>
         </ConfirmModal>

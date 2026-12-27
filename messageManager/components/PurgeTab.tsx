@@ -30,6 +30,7 @@ import {
     sanitizeRateLimitConfig,
 } from "../utils/rateLimiter";
 import { formatDurationMs, JobDashboard } from "./JobDashboard";
+import { describeLocations, plural, ScopeSummary } from "./ScopeSummary";
 
 interface PurgeTabProps {
     filteredMessages: ManagedMessage[];
@@ -100,17 +101,18 @@ export function PurgeTab({
     const rawTargets = effectiveSource === "selected" ? selectedMessages : filteredMessages;
 
     const eligibility = useMemo(() => {
-        let eligibleCount = 0;
-        let skippedCount = 0;
-        const channelSet = new Set<string>();
+        const eligible: ManagedMessage[] = [];
+        let byOthers = 0;
+        let withoutFiles = 0;
+        let notAllowed = 0;
 
         for (const msg of rawTargets) {
             if (onlyMine && msg.authorId !== currentUserId) {
-                skippedCount++;
+                byOthers++;
                 continue;
             }
             if (attachmentsOnly && msg.attachments.length === 0) {
-                skippedCount++;
+                withoutFiles++;
                 continue;
             }
             const { ok } = isMessageDeletable(
@@ -120,20 +122,46 @@ export function PurgeTab({
                 isDmChannel(msg.channelId)
             );
             if (ok) {
-                eligibleCount++;
-                channelSet.add(msg.channelId);
+                eligible.push(msg);
             } else {
-                skippedCount++;
+                notAllowed++;
             }
         }
 
+        const eligibleCount = eligible.length;
+        const skipped = [
+            byOthers > 0 && `${byOthers.toLocaleString()} by other people`,
+            withoutFiles > 0 && `${withoutFiles.toLocaleString()} without attachments`,
+            notAllowed > 0 && `${notAllowed.toLocaleString()} you can't delete`,
+        ].filter(Boolean).join(", ");
+
         return {
             eligibleCount,
-            skippedCount,
-            channelCount: channelSet.size,
+            othersCount: eligible.filter(m => m.authorId !== currentUserId).length,
+            locations: describeLocations(eligible.length ? eligible : rawTargets),
+            skipped,
             etaMs: estimateDurationMs(eligibleCount, "delete", rateLimitConfig),
         };
     }, [rawTargets, onlyMine, attachmentsOnly, currentUserId, rateLimitConfig]);
+
+    const countLabel = plural(eligibility.eligibleCount, "message");
+    const needsConfirm = !dryRun && Boolean(settings.store.confirmBeforeMassAction);
+    const secondsEach = (rateLimitConfig.deleteDelayMs / 1000).toFixed(2);
+
+    const writtenBy = eligibility.othersCount === 0
+        ? "You only"
+        : <span className="vc-mm-text-danger">Includes {plural(eligibility.othersCount, "message")} by other people</span>;
+
+    const scopeFacts: Parameters<typeof ScopeSummary>[0]["facts"] = [
+        ["Where", eligibility.locations],
+        ["Written by", writtenBy],
+        ["Picked from", effectiveSource === "selected"
+            ? `Your selection of ${selectedMessages.length.toLocaleString()}`
+            : `All ${filteredMessages.length.toLocaleString()} filtered messages`],
+        Boolean(eligibility.skipped) && ["Left alone", eligibility.skipped],
+        editBeforeDelete && ["First", `Each message is overwritten with "${editBeforeDeleteText}"`],
+        ["Takes", eligibility.etaMs > 0 ? `About ${formatDurationMs(eligibility.etaMs)}, one every ${secondsEach}s` : "A moment"],
+    ];
 
     const applyPreset = (preset: Exclude<RateLimitPreset, "custom">) => {
         onUpdateRateLimitConfig({ ...RATE_LIMIT_PRESETS[preset] });
@@ -161,45 +189,72 @@ export function PurgeTab({
         openModal(props => (
             <ConfirmModal
                 {...props}
-                title="Confirm Safe Mass Delete"
-                subtitle="Deleted messages cannot be recovered by Discord."
-                confirmText={`Delete ${eligibility.eligibleCount} Message${eligibility.eligibleCount === 1 ? "" : "s"}`}
+                title={`Delete ${countLabel} from ${eligibility.locations}?`}
+                subtitle="This can't be undone. Discord cannot restore deleted messages."
+                confirmText={`Delete ${countLabel}`}
                 cancelText="Cancel"
                 variant="critical"
                 onConfirm={() => {
                     void onStartPurge(rawTargets, options);
                 }}
             >
-                <div className="vc-mm-card">
-                    <Span size="sm">
-                        Deleting <strong>{eligibility.eligibleCount}</strong> message(s) at{" "}
-                        <strong>1 per {(rateLimitConfig.deleteDelayMs / 1000).toFixed(2)}s</strong>{" "}
-                        (est. ~{formatDurationMs(eligibility.etaMs)}).
-                    </Span>
-                    <Span size="xs" className="vc-mm-msg-muted">
-                        {autoRunInBackground
-                            ? "This popup will close automatically so Mass Delete runs in the background while you speak in other DMs."
-                            : "You can minimize this popup anytime while it deletes in the background."}
-                    </Span>
+                <div className="vc-mm-card vc-mm-card-danger">
+                    <ScopeSummary facts={scopeFacts} />
                 </div>
+                <Span size="xs" className="vc-mm-msg-muted">
+                    {autoRunInBackground
+                        ? "This window closes and deleting continues in the background. Stop it from the corner widget."
+                        : "You can close this window while it runs. Stop it from the corner widget."}
+                </Span>
             </ConfirmModal>
         ));
     };
 
+    const dashboard = (activeJob || logs.length > 0) && (
+        <JobDashboard
+            title="Mass delete progress"
+            progress={activeJob ?? {
+                kind: "purge",
+                phase: "idle",
+                total: 0,
+                processed: 0,
+                succeeded: 0,
+                skipped: 0,
+                failed: 0,
+                rateLimitHits: 0,
+                waitRemainingMs: 0,
+                restRemainingSec: 0,
+                startedAt: 0,
+                etaMs: 0,
+            }}
+            logs={logs}
+            isPaused={isPaused}
+            onPauseToggle={onPauseToggle}
+            onSkipBreak={onSkipBreak}
+            onCancel={onCancelJob}
+            onMinimize={onMinimize}
+            onClearLogs={onClearLogs}
+            dangerFill={!dryRun}
+        />
+    );
+
     return (
         <>
+            {activeJob && dashboard}
+
             <div className="vc-mm-card">
                 <div className="vc-mm-between">
-                    <Heading tag="h4">Safe Mass Delete</Heading>
+                    <Heading tag="h4">Mass delete</Heading>
                     <span className="vc-mm-chip">
-                        1 msg / {(rateLimitConfig.deleteDelayMs / 1000).toFixed(2)}s
+                        1 message every {secondsEach}s
                         {rateLimitConfig.enableJitter ? " + jitter" : ""}
                     </span>
                 </div>
 
-                <div className="vc-mm-pill-group">
+                <div className="vc-mm-pill-group" role="group" aria-label="Which messages">
                     <button
                         type="button"
+                        aria-pressed={effectiveSource === "selected"}
                         className={`vc-mm-pill ${effectiveSource === "selected" ? "vc-mm-pill-active" : ""}`}
                         onClick={() => setTargetSource("selected")}
                         disabled={isJobActive || selectedMessages.length === 0}
@@ -208,85 +263,74 @@ export function PurgeTab({
                     </button>
                     <button
                         type="button"
+                        aria-pressed={effectiveSource === "filtered"}
                         className={`vc-mm-pill ${effectiveSource === "filtered" ? "vc-mm-pill-active" : ""}`}
                         onClick={() => setTargetSource("filtered")}
                         disabled={isJobActive}
                     >
-                        All Filtered ({filteredMessages.length})
+                        All filtered ({filteredMessages.length})
                     </button>
                 </div>
 
-                <div>
-                    <span className="vc-mm-label">Delete Speed (Anti-Ban Pacing)</span>
-                    <div className="vc-mm-pill-group" style={{ marginTop: 6 }}>
-                        <button
-                            type="button"
-                            className={`vc-mm-pill ${activePreset === "fast" ? "vc-mm-pill-active" : ""}`}
-                            onClick={() => applyPreset("fast")}
-                            disabled={isJobActive}
-                        >
-                            Fast 1.0s
-                        </button>
-                        <button
-                            type="button"
-                            className={`vc-mm-pill ${activePreset === "standard" ? "vc-mm-pill-active" : ""}`}
-                            onClick={() => applyPreset("standard")}
-                            disabled={isJobActive}
-                        >
-                            Safe 1.5s (Default)
-                        </button>
-                        <button
-                            type="button"
-                            className={`vc-mm-pill ${activePreset === "conservative" ? "vc-mm-pill-active" : ""}`}
-                            onClick={() => applyPreset("conservative")}
-                            disabled={isJobActive}
-                        >
-                            Slower 2.5s
-                        </button>
-                        <button
-                            type="button"
-                            className={`vc-mm-pill ${activePreset === "ultraSafe" ? "vc-mm-pill-active" : ""}`}
-                            onClick={() => applyPreset("ultraSafe")}
-                            disabled={isJobActive}
-                        >
-                            Ultra-Safe 5.0s
-                        </button>
+                <div className="vc-mm-stack">
+                    <FormSwitch
+                        title="Only delete my own messages"
+                        value={onlyMine}
+                        disabled={isJobActive}
+                        hideBorder
+                        onChange={setOnlyMine}
+                    />
+                    <FormSwitch
+                        title="Only messages with attachments"
+                        value={attachmentsOnly}
+                        disabled={isJobActive}
+                        hideBorder
+                        onChange={setAttachmentsOnly}
+                    />
+                </div>
+
+                <div className="vc-mm-field">
+                    <span className="vc-mm-label">Delete speed (slower is safer for your account)</span>
+                    <div className="vc-mm-pill-group" role="group" aria-label="Delete speed">
+                        {([
+                            ["fast", "Fast 1.0s"],
+                            ["standard", "Safe 1.5s (default)"],
+                            ["conservative", "Slower 2.5s"],
+                            ["ultraSafe", "Ultra-safe 5.0s"],
+                        ] as const).map(([key, label]) => (
+                            <button
+                                key={key}
+                                type="button"
+                                aria-pressed={activePreset === key}
+                                className={`vc-mm-pill ${activePreset === key ? "vc-mm-pill-active" : ""}`}
+                                onClick={() => applyPreset(key)}
+                                disabled={isJobActive}
+                            >
+                                {label}
+                            </button>
+                        ))}
                     </div>
                 </div>
 
                 <FormSwitch
-                    title="Run in Background Automatically"
-                    description="Closes this popup when Mass Delete starts so you can chat in other DMs"
+                    title="Run in background automatically"
+                    description="Closes this window when deleting starts so you can keep chatting"
                     value={autoRunInBackground}
                     disabled={isJobActive}
                     hideBorder
                     onChange={onToggleAutoRunInBackground}
                 />
 
-                <div className="vc-mm-between">
-                    <Span size="sm">
-                        Ready to delete: <strong>{eligibility.eligibleCount}</strong> message(s)
-                        {eligibility.skippedCount > 0 ? ` (${eligibility.skippedCount} skipped)` : ""} •{" "}
-                        Est. <strong>~{formatDurationMs(eligibility.etaMs)}</strong>
-                    </Span>
-                    <div className="vc-mm-row">
-                        <Button size="small" variant="secondary" onClick={() => setShowAdvanced(v => !v)}>
-                            {showAdvanced ? "Hide Advanced" : "Advanced"}
-                        </Button>
-                        <Button
-                            variant={dryRun ? "primary" : "dangerPrimary"}
-                            disabled={isJobActive || eligibility.eligibleCount === 0}
-                            onClick={handleStartClick}
-                        >
-                            {dryRun ? `Simulate (${eligibility.eligibleCount})` : `Start Safe Delete (${eligibility.eligibleCount})`}
-                        </Button>
-                    </div>
+                <div>
+                    <Button size="small" variant="secondary" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(v => !v)}>
+                        {showAdvanced ? "Hide advanced" : "Advanced"}
+                    </Button>
                 </div>
             </div>
 
             {showAdvanced && (
                 <div className="vc-mm-card">
-                    <Heading tag="h5">Advanced Rate Limit & Delete Options</Heading>
+                    <Heading tag="h5">Advanced pacing and delete options</Heading>
 
                     {rateLimitConfig.deleteDelayMs < RECOMMENDED_MIN_DELAY_MS && (
                         <div className="vc-mm-banner vc-mm-banner-warn">
@@ -305,6 +349,7 @@ export function PurgeTab({
                                 step={100}
                                 disabled={isJobActive}
                                 value={rateLimitConfig.deleteDelayMs}
+                                aria-label={`Delay (ms, min ${HARD_MIN_DELAY_MS})`}
                                 onChange={e => {
                                     const parsed = Number(e.target.value);
                                     if (Number.isFinite(parsed)) {
@@ -314,7 +359,7 @@ export function PurgeTab({
                             />
                         </div>
                         <div className="vc-mm-field">
-                            <span className="vc-mm-label">Max Jitter (ms)</span>
+                            <span className="vc-mm-label">Max jitter (ms)</span>
                             <input
                                 className="vc-mm-input"
                                 type="number"
@@ -323,6 +368,7 @@ export function PurgeTab({
                                 step={50}
                                 disabled={isJobActive || !rateLimitConfig.enableJitter}
                                 value={rateLimitConfig.jitterMaxMs}
+                                aria-label="Max jitter (ms)"
                                 onChange={e => onUpdateRateLimitConfig(sanitizeRateLimitConfig({
                                     ...rateLimitConfig,
                                     jitterMaxMs: Number(e.target.value),
@@ -330,7 +376,7 @@ export function PurgeTab({
                             />
                         </div>
                         <div className="vc-mm-field">
-                            <span className="vc-mm-label">Rest Every (msgs)</span>
+                            <span className="vc-mm-label">Rest every (messages)</span>
                             <input
                                 className="vc-mm-input"
                                 type="number"
@@ -338,6 +384,7 @@ export function PurgeTab({
                                 max={1000}
                                 disabled={isJobActive || !rateLimitConfig.restBreakEnabled}
                                 value={rateLimitConfig.restBreakEveryCount}
+                                aria-label="Rest every (messages)"
                                 onChange={e => onUpdateRateLimitConfig(sanitizeRateLimitConfig({
                                     ...rateLimitConfig,
                                     restBreakEveryCount: Number(e.target.value),
@@ -345,7 +392,7 @@ export function PurgeTab({
                             />
                         </div>
                         <div className="vc-mm-field">
-                            <span className="vc-mm-label">Rest Sec</span>
+                            <span className="vc-mm-label">Rest length (s)</span>
                             <input
                                 className="vc-mm-input"
                                 type="number"
@@ -353,6 +400,7 @@ export function PurgeTab({
                                 max={600}
                                 disabled={isJobActive || !rateLimitConfig.restBreakEnabled}
                                 value={rateLimitConfig.restBreakDurationSec}
+                                aria-label="Rest length (s)"
                                 onChange={e => onUpdateRateLimitConfig(sanitizeRateLimitConfig({
                                     ...rateLimitConfig,
                                     restBreakDurationSec: Number(e.target.value),
@@ -362,19 +410,7 @@ export function PurgeTab({
                     </div>
 
                     <FormSwitch
-                        title="Only Delete My Own Messages"
-                        value={onlyMine}
-                        disabled={isJobActive}
-                        onChange={setOnlyMine}
-                    />
-                    <FormSwitch
-                        title="Only Messages With Attachments"
-                        value={attachmentsOnly}
-                        disabled={isJobActive}
-                        onChange={setAttachmentsOnly}
-                    />
-                    <FormSwitch
-                        title="Edit Message Before Deleting"
+                        title="Edit message before deleting"
                         value={editBeforeDelete}
                         disabled={isJobActive}
                         onChange={setEditBeforeDelete}
@@ -384,6 +420,7 @@ export function PurgeTab({
                             className="vc-mm-input"
                             type="text"
                             value={editBeforeDeleteText}
+                            aria-label="Text to write before deleting"
                             disabled={isJobActive}
                             onChange={e => setEditBeforeDeleteText(e.target.value)}
                             placeholder="Overwrite text before deleting..."
@@ -391,7 +428,7 @@ export function PurgeTab({
                         />
                     )}
                     <FormSwitch
-                        title="Random Delay Jitter & Rest Breaks"
+                        title="Random delay jitter and rest breaks"
                         value={rateLimitConfig.enableJitter && rateLimitConfig.restBreakEnabled}
                         disabled={isJobActive}
                         onChange={v => onUpdateRateLimitConfig(sanitizeRateLimitConfig({
@@ -401,7 +438,7 @@ export function PurgeTab({
                         }))}
                     />
                     <FormSwitch
-                        title="Dry Run (Simulate Only)"
+                        title="Dry run (simulate only)"
                         value={dryRun}
                         disabled={isJobActive}
                         hideBorder
@@ -410,32 +447,41 @@ export function PurgeTab({
                 </div>
             )}
 
-            {(activeJob || logs.length > 0) && (
-                <JobDashboard
-                    title="Mass Delete Progress"
-                    progress={activeJob ?? {
-                        kind: "purge",
-                        phase: "idle",
-                        total: 0,
-                        processed: 0,
-                        succeeded: 0,
-                        skipped: 0,
-                        failed: 0,
-                        rateLimitHits: 0,
-                        waitRemainingMs: 0,
-                        restRemainingSec: 0,
-                        startedAt: 0,
-                        etaMs: 0,
-                    }}
-                    logs={logs}
-                    isPaused={isPaused}
-                    onPauseToggle={onPauseToggle}
-                    onSkipBreak={onSkipBreak}
-                    onCancel={onCancelJob}
-                    onMinimize={onMinimize}
-                    onClearLogs={onClearLogs}
-                    dangerFill={!dryRun}
-                />
+            {!activeJob && dashboard}
+
+            {!isJobActive && (
+                <div className={`vc-mm-action-bar ${dryRun ? "" : "vc-mm-action-bar-danger"}`}>
+                    <div className="vc-mm-action-scope" role="status">
+                        <div className="vc-mm-scope-count">
+                            {eligibility.eligibleCount === 0
+                                ? "No messages to delete"
+                                : dryRun
+                                    ? `Dry run: ${countLabel}, nothing is deleted`
+                                    : `${countLabel} will be deleted`}
+                        </div>
+                        <div className="vc-mm-msg-muted" dir="auto">
+                            {eligibility.eligibleCount > 0 && (
+                                <>
+                                    From {eligibility.locations}
+                                    {eligibility.othersCount === 0
+                                        ? " · yours only"
+                                        : <> · <span className="vc-mm-text-danger">{eligibility.othersCount.toLocaleString()} by other people</span></>}
+                                    {eligibility.etaMs > 0 && ` · about ${formatDurationMs(eligibility.etaMs)}`}
+                                </>
+                            )}
+                            {eligibility.skipped && `${eligibility.eligibleCount > 0 ? " · " : ""}leaving ${eligibility.skipped}`}
+                        </div>
+                    </div>
+                    <Button
+                        variant={dryRun ? "primary" : "dangerPrimary"}
+                        disabled={eligibility.eligibleCount === 0}
+                        onClick={handleStartClick}
+                    >
+                        {dryRun
+                            ? `Simulate (${eligibility.eligibleCount})`
+                            : `Delete ${countLabel}${needsConfirm ? "…" : ""}`}
+                    </Button>
+                </div>
             )}
         </>
     );

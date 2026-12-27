@@ -52,7 +52,7 @@ export function AnalyticsTab({ messages }: { messages: ManagedMessage[]; }) {
                 </div>
                 <div className="vc-mm-kpi">
                     <div className="vc-mm-kpi-value">{stats.totalWords.toLocaleString()}</div>
-                    <div className="vc-mm-kpi-label">Total Words</div>
+                    <div className="vc-mm-kpi-label">Total words</div>
                 </div>
                 <div className="vc-mm-kpi">
                     <div className="vc-mm-kpi-value">{stats.uniqueAuthors}</div>
@@ -68,7 +68,7 @@ export function AnalyticsTab({ messages }: { messages: ManagedMessage[]; }) {
                 </div>
                 <div className="vc-mm-kpi">
                     <div className="vc-mm-kpi-value">{stats.reactionCount}</div>
-                    <div className="vc-mm-kpi-label">Total Reactions</div>
+                    <div className="vc-mm-kpi-label">Total reactions</div>
                 </div>
             </div>
 
@@ -83,10 +83,10 @@ export function AnalyticsTab({ messages }: { messages: ManagedMessage[]; }) {
             )}
 
             <div className="vc-mm-card">
-                <Heading tag="h4">Top Authors</Heading>
+                <Heading tag="h4">Top authors</Heading>
                 {stats.topAuthors.map(item => (
                     <div key={item.key} className="vc-mm-bar-row">
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <span className="vc-mm-ellipsis" dir="auto" title={item.label}>
                             {item.label}
                         </span>
                         <div className="vc-mm-bar-track">
@@ -98,10 +98,10 @@ export function AnalyticsTab({ messages }: { messages: ManagedMessage[]; }) {
             </div>
 
             <div className="vc-mm-card">
-                <Heading tag="h4">Top Channels</Heading>
+                <Heading tag="h4">Top channels</Heading>
                 {stats.topChannels.map(item => (
                     <div key={item.key} className="vc-mm-bar-row">
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <span className="vc-mm-ellipsis" dir="auto" title={item.label}>
                             {item.label}
                         </span>
                         <div className="vc-mm-bar-track">
@@ -113,7 +113,7 @@ export function AnalyticsTab({ messages }: { messages: ManagedMessage[]; }) {
             </div>
 
             <div className="vc-mm-card">
-                <Heading tag="h4">Activity by Hour (UTC)</Heading>
+                <Heading tag="h4">Activity by hour (UTC)</Heading>
                 <div className="vc-mm-hour-grid">
                     {stats.hourlyActivity.map((count, hour) => (
                         <div key={hour} className="vc-mm-hour-col" title={`${hour}:00 UTC — ${count} messages`}>
@@ -128,7 +128,7 @@ export function AnalyticsTab({ messages }: { messages: ManagedMessage[]; }) {
             </div>
 
             <div className="vc-mm-card">
-                <Heading tag="h4">Activity by Weekday (UTC)</Heading>
+                <Heading tag="h4">Activity by weekday (UTC)</Heading>
                 {stats.weekdayActivity.map((count, dayIdx) => (
                     <div key={WEEKDAYS[dayIdx]} className="vc-mm-bar-row">
                         <span>{WEEKDAYS[dayIdx]}</span>
@@ -142,10 +142,10 @@ export function AnalyticsTab({ messages }: { messages: ManagedMessage[]; }) {
 
             {stats.topWords.length > 0 && (
                 <div className="vc-mm-card">
-                    <Heading tag="h4">Top Words</Heading>
+                    <Heading tag="h4">Top words</Heading>
                     <div className="vc-mm-row">
                         {stats.topWords.map(w => (
-                            <span key={w.key} className="vc-mm-chip">
+                            <span key={w.key} className="vc-mm-chip" dir="auto">
                                 {w.label} <strong>{w.count}</strong>
                             </span>
                         ))}

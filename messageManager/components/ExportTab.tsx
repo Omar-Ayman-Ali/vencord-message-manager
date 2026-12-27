@@ -128,15 +128,16 @@ export function ExportTab({
     return (
         <div className="vc-mm-card">
             <div className="vc-mm-between">
-                <Heading tag="h4">Export Messages</Heading>
+                <Heading tag="h4">Export messages</Heading>
                 <Button size="xs" variant="secondary" onClick={() => setShowOptions(v => !v)}>
-                    {showOptions ? "Hide Options" : "Options"}
+                    {showOptions ? "Hide options" : "Options"}
                 </Button>
             </div>
 
             <div className="vc-mm-pill-group">
                 <button
                     type="button"
+                    aria-pressed={effectiveSource === "selected"}
                     className={`vc-mm-pill ${effectiveSource === "selected" ? "vc-mm-pill-active" : ""}`}
                     disabled={exporting || selectedMessages.length === 0}
                     onClick={() => setTargetSource("selected")}
@@ -145,11 +146,12 @@ export function ExportTab({
                 </button>
                 <button
                     type="button"
+                    aria-pressed={effectiveSource === "filtered"}
                     className={`vc-mm-pill ${effectiveSource === "filtered" ? "vc-mm-pill-active" : ""}`}
                     disabled={exporting}
                     onClick={() => setTargetSource("filtered")}
                 >
-                    All Loaded ({filteredMessages.length})
+                    All loaded ({filteredMessages.length})
                 </button>
             </div>
 
@@ -164,6 +166,7 @@ export function ExportTab({
                     <button
                         key={key}
                         type="button"
+                        aria-pressed={format === key}
                         className={`vc-mm-pill ${format === key ? "vc-mm-pill-active" : ""}`}
                         disabled={exporting}
                         onClick={() => setFormat(key)}
@@ -177,9 +180,10 @@ export function ExportTab({
                 <>
                     {(format === "html" || (format === "zip" && innerZipFormat === "html")) && (
                         <div className="vc-mm-row">
-                            <span className="vc-mm-label">HTML Theme</span>
+                            <span className="vc-mm-label">HTML theme</span>
                             <button
                                 type="button"
+                                aria-pressed={htmlTheme === "dark"}
                                 className={`vc-mm-pill ${htmlTheme === "dark" ? "vc-mm-pill-active" : ""}`}
                                 onClick={() => setHtmlTheme("dark")}
                             >
@@ -187,6 +191,7 @@ export function ExportTab({
                             </button>
                             <button
                                 type="button"
+                                aria-pressed={htmlTheme === "light"}
                                 className={`vc-mm-pill ${htmlTheme === "light" ? "vc-mm-pill-active" : ""}`}
                                 onClick={() => setHtmlTheme("light")}
                             >
@@ -198,11 +203,12 @@ export function ExportTab({
                     {format === "zip" && (
                         <>
                             <div className="vc-mm-row">
-                                <span className="vc-mm-label">ZIP Transcript Format</span>
+                                <span className="vc-mm-label">ZIP transcript format</span>
                                 {(["html", "json", "csv", "txt"] as const).map(fmt => (
                                     <button
                                         key={fmt}
                                         type="button"
+                                        aria-pressed={innerZipFormat === fmt}
                                         className={`vc-mm-pill ${innerZipFormat === fmt ? "vc-mm-pill-active" : ""}`}
                                         onClick={() => setInnerZipFormat(fmt)}
                                     >
@@ -211,25 +217,26 @@ export function ExportTab({
                                 ))}
                             </div>
                             <FormSwitch
-                                title="Split Files Per Channel"
+                                title="Split files per channel"
                                 value={splitByChannel}
                                 onChange={setSplitByChannel}
                             />
                             <FormSwitch
-                                title="Include Images, Videos & Voice Messages in ZIP"
+                                title="Include images, videos and voice messages in ZIP"
                                 description="Downloads photos, videos, and Discord voice messages into media/ so they play offline"
                                 value={bundleMediaInZip}
                                 onChange={setBundleMediaInZip}
                             />
                             {bundleMediaInZip && (
                                 <div className="vc-mm-field" style={{ maxWidth: 160 }}>
-                                    <span className="vc-mm-label">Max File Size (MB)</span>
+                                    <span className="vc-mm-label">Max file size (MB)</span>
                                     <input
                                         className="vc-mm-input"
                                         type="number"
                                         min={1}
                                         max={250}
                                         value={maxMediaSizeMb}
+                                        aria-label="Max file size (MB)"
                                         onChange={e => setMaxMediaSizeMb(Math.max(1, Number(e.target.value) || 50))}
                                     />
                                 </div>
@@ -238,17 +245,17 @@ export function ExportTab({
                     )}
 
                     <FormSwitch
-                        title="Include Attachments Metadata"
+                        title="Include attachment details"
                         value={includeAttachmentsMetadata}
                         onChange={setIncludeAttachmentsMetadata}
                     />
                     <FormSwitch
-                        title="Include Embeds"
+                        title="Include embeds"
                         value={includeEmbeds}
                         onChange={setIncludeEmbeds}
                     />
                     <FormSwitch
-                        title="Include Reactions"
+                        title="Include reactions"
                         value={includeReactions}
                         hideBorder
                         onChange={setIncludeReactions}
@@ -263,7 +270,7 @@ export function ExportTab({
             )}
 
             <div className="vc-mm-between">
-                <Span size="xs" className="vc-mm-msg-muted">
+                <Span size="xs" className="vc-mm-msg-muted" role="status">
                     {statusText || `${messagesToExport.length} message(s) ready`}
                 </Span>
                 <Button

@@ -97,12 +97,12 @@ export function DataPackageTab({ onImportMessages }: DataPackageTabProps) {
                 onDragLeave={() => setDragActive(false)}
                 onDrop={handleDrop}
             >
-                <Heading tag="h4">Offline Discord Data Package Import</Heading>
+                <Heading tag="h4">Import a Discord data package</Heading>
                 <Span size="sm" className="vc-mm-msg-muted">
                     Drop your official Discord Privacy Data Package <code>.zip</code> here (supports both modern JSON and legacy CSV archives). Parsed 100% locally in memory.
                 </Span>
                 <Button variant="primary" disabled={loading} onClick={handleBrowse}>
-                    {loading ? "Parsing ZIP..." : "Select Data Package (.zip)"}
+                    {loading ? "Parsing ZIP..." : "Select data package (.zip)"}
                 </Button>
             </div>
 
@@ -125,7 +125,7 @@ export function DataPackageTab({ onImportMessages }: DataPackageTabProps) {
                                 `Data Package (${selectedChannelIds.size} channels)`
                             )}
                         >
-                            Load {selectedMessages.length.toLocaleString()} Messages into Manager
+                            Load {selectedMessages.length.toLocaleString()} messages into Manager
                         </Button>
                     </div>
 
@@ -145,13 +145,14 @@ export function DataPackageTab({ onImportMessages }: DataPackageTabProps) {
                             value={channelQuery}
                             onChange={e => setChannelQuery(e.target.value)}
                             placeholder="Filter package channels..."
+                            aria-label="Filter package channels"
                         />
                         <Button
                             size="small"
                             variant="secondary"
                             onClick={() => setSelectedChannelIds(new Set(visibleChannels.map(c => c.id)))}
                         >
-                            Select Shown ({visibleChannels.length})
+                            Select shown ({visibleChannels.length})
                         </Button>
                         <Button
                             size="small"
@@ -170,10 +171,10 @@ export function DataPackageTab({ onImportMessages }: DataPackageTabProps) {
                                     checked={selectedChannelIds.has(ch.id)}
                                     onChange={() => toggleChannel(ch.id)}
                                 />
-                                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                <span className="vc-mm-ellipsis" dir="auto" style={{ flex: 1 }}>
                                     {ch.guildName ? `${ch.guildName} / ` : ""}#{ch.name}
                                 </span>
-                                <span className="vc-mm-chip">{ch.messageCount}</span>
+                                <span className="vc-mm-chip">{ch.messageCount.toLocaleString()}</span>
                             </label>
                         ))}
                     </div>

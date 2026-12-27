@@ -215,11 +215,11 @@ export function ExportAllDmsCard({
     };
 
     const exportButtonLabel = outputMode === "single_file"
-        ? `Export All DMs (1 Big .${innerFormat.toUpperCase()} File)`
-        : "Export All DMs (ZIP)";
+        ? `Export ${selectedDms.length.toLocaleString()} DMs as one ${innerFormat.toUpperCase()} file`
+        : `Export ${selectedDms.length.toLocaleString()} DMs as ZIP`;
 
     const saveLoadedLabel = outputMode === "single_file"
-        ? `Save 1 Big .${innerFormat.toUpperCase()} File`
+        ? `Save one ${innerFormat.toUpperCase()} file`
         : "Save ZIP";
 
     const showMediaControls = innerFormat === "html" || outputMode === "zip";
@@ -227,12 +227,12 @@ export function ExportAllDmsCard({
     return (
         <div className="vc-mm-card">
             <div className="vc-mm-between">
-                <div>
-                    <Heading tag="h4">Read & Export All My DMs</Heading>
+                <div className="vc-mm-head-text">
+                    <Heading tag="h4">Read and export all my DMs</Heading>
                     <Span size="xs" className="vc-mm-msg-muted">
-                        {dmCounts.direct} 1-on-1 DM(s) • {dmCounts.group} Group DM(s)
+                        {dmCounts.direct} 1-on-1 DM(s) · {dmCounts.group} group DM(s)
                         {dmCounts.extraClosed > 0 ? ` (${dmCounts.extraClosed} closed/historical found)` : ""}
-                        {" "}— reads every DM history and exports them into one big self-contained file or ZIP.
+                        . Reads every DM history, then saves one file or a ZIP.
                     </Span>
                 </div>
                 <Button size="xs" variant="secondary" disabled={refreshing || isJobActive} onClick={refreshList}>
@@ -242,8 +242,8 @@ export function ExportAllDmsCard({
 
             <div className="vc-mm-card" style={{ padding: 10 }}>
                 <div className="vc-mm-between">
-                    <div>
-                        <Span size="sm"><strong>Find Closed DMs (Beyond Discord&apos;s ~100 Open-DM Cap)</strong></Span>
+                    <div className="vc-mm-head-text">
+                        <Span size="sm"><strong>Find closed DMs (beyond Discord&apos;s ~100 open DM limit)</strong></Span>
                         <div>
                             <Span size="xs" className="vc-mm-msg-muted">
                                 Recovers closed/unfriended/old DMs safely via read-only timeline search, or imports all historical IDs from a Discord Data Package.
@@ -257,13 +257,13 @@ export function ExportAllDmsCard({
                             disabled={isJobActive || refreshing}
                             onClick={() => void handleResetDiscoveryList()}
                         >
-                            Reset List
+                            Reset list
                         </Button>
                     )}
                 </div>
 
                 <div className="vc-mm-row">
-                    <span className="vc-mm-label">Scan Depth:</span>
+                    <span className="vc-mm-label">Scan depth</span>
                     {([
                         ["fast", "Fast (~15-35s)"],
                         ["deep", "Deep (~1-4m)"],
@@ -272,6 +272,7 @@ export function ExportAllDmsCard({
                         <button
                             key={key}
                             type="button"
+                            aria-pressed={scanDepth === key}
                             className={`vc-mm-pill ${scanDepth === key ? "vc-mm-pill-active" : ""}`}
                             disabled={isJobActive}
                             onClick={() => setScanDepth(key)}
@@ -288,7 +289,7 @@ export function ExportAllDmsCard({
                         disabled={isJobActive}
                         onClick={handleStartClosedDmScan}
                     >
-                        Find Closed DMs
+                        Find closed DMs
                     </Button>
                     <input
                         ref={packageFileRef}
@@ -303,7 +304,7 @@ export function ExportAllDmsCard({
                         disabled={isJobActive || importingPackage}
                         onClick={() => packageFileRef.current?.click()}
                     >
-                        {importingPackage ? "Reading Package..." : "Import Data Package (.zip / index.json)"}
+                        {importingPackage ? "Reading Package..." : "Import data package (.zip / index.json)"}
                     </Button>
                     <Button
                         size="small"
@@ -311,7 +312,7 @@ export function ExportAllDmsCard({
                         disabled={isJobActive}
                         onClick={() => setShowManualAdd(v => !v)}
                     >
-                        {showManualAdd ? "Hide ID Box" : "Add by ID"}
+                        {showManualAdd ? "Hide ID box" : "Add by ID"}
                     </Button>
                 </div>
 
@@ -324,6 +325,7 @@ export function ExportAllDmsCard({
                             value={manualIdInput}
                             onChange={e => setManualIdInput(e.target.value)}
                             placeholder="Paste User IDs, @mentions, or closed DM Channel IDs (comma/space/newline separated)..."
+                            aria-label="User or channel IDs"
                         />
                         <div className="vc-mm-between">
                             <Span size="xs" className="vc-mm-msg-muted">
@@ -335,14 +337,14 @@ export function ExportAllDmsCard({
                                 disabled={isJobActive || resolvingManual || !manualIdInput.trim()}
                                 onClick={() => void handleResolveManualIds()}
                             >
-                                {resolvingManual ? "Resolving..." : "Resolve & Add"}
+                                {resolvingManual ? "Resolving..." : "Resolve and add"}
                             </Button>
                         </div>
                     </div>
                 )}
 
                 {jobState.lastDiscoverySummary && (
-                    <div className="vc-mm-banner">
+                    <div className="vc-mm-banner" role="status">
                         <Span size="xs">{jobState.lastDiscoverySummary}</Span>
                     </div>
                 )}
@@ -351,44 +353,48 @@ export function ExportAllDmsCard({
             <div className="vc-mm-pill-group">
                 <button
                     type="button"
+                    aria-pressed={!includeGroups}
                     className={`vc-mm-pill ${!includeGroups ? "vc-mm-pill-active" : ""}`}
                     disabled={isJobActive}
                     onClick={() => setIncludeGroups(false)}
                 >
-                    1-on-1 DMs Only ({dmCounts.direct})
+                    1-on-1 DMs only ({dmCounts.direct})
                 </button>
                 <button
                     type="button"
+                    aria-pressed={includeGroups}
                     className={`vc-mm-pill ${includeGroups ? "vc-mm-pill-active" : ""}`}
                     disabled={isJobActive}
                     onClick={() => setIncludeGroups(true)}
                 >
-                    Include Group DMs ({dmCounts.direct + dmCounts.group})
+                    Include group DMs ({dmCounts.direct + dmCounts.group})
                 </button>
             </div>
 
             <div className="vc-mm-row">
-                <span className="vc-mm-label">Output:</span>
+                <span className="vc-mm-label">Output</span>
                 <button
                     type="button"
+                    aria-pressed={outputMode === "single_file"}
                     className={`vc-mm-pill ${outputMode === "single_file" ? "vc-mm-pill-active" : ""}`}
                     disabled={isJobActive}
                     onClick={() => setOutputMode("single_file")}
                 >
-                    One Big File (Default)
+                    One big file (default)
                 </button>
                 <button
                     type="button"
+                    aria-pressed={outputMode === "zip"}
                     className={`vc-mm-pill ${outputMode === "zip" ? "vc-mm-pill-active" : ""}`}
                     disabled={isJobActive}
                     onClick={() => setOutputMode("zip")}
                 >
-                    ZIP Archive (Separate Media Folder)
+                    ZIP with media folder
                 </button>
             </div>
 
             <div className="vc-mm-row">
-                <span className="vc-mm-label">Format:</span>
+                <span className="vc-mm-label">Format</span>
                 {([
                     ["html", "Discord HTML"],
                     ["txt", "TXT"],
@@ -398,6 +404,7 @@ export function ExportAllDmsCard({
                     <button
                         key={key}
                         type="button"
+                        aria-pressed={innerFormat === key}
                         className={`vc-mm-pill ${innerFormat === key ? "vc-mm-pill-active" : ""}`}
                         disabled={isJobActive}
                         onClick={() => setInnerFormat(key)}
@@ -409,6 +416,7 @@ export function ExportAllDmsCard({
                     <>
                         <button
                             type="button"
+                            aria-pressed={htmlTheme === "dark"}
                             className={`vc-mm-pill ${htmlTheme === "dark" ? "vc-mm-pill-active" : ""}`}
                             disabled={isJobActive}
                             onClick={() => setHtmlTheme("dark")}
@@ -417,6 +425,7 @@ export function ExportAllDmsCard({
                         </button>
                         <button
                             type="button"
+                            aria-pressed={htmlTheme === "light"}
                             className={`vc-mm-pill ${htmlTheme === "light" ? "vc-mm-pill-active" : ""}`}
                             disabled={isJobActive}
                             onClick={() => setHtmlTheme("light")}
@@ -430,7 +439,7 @@ export function ExportAllDmsCard({
             {showMediaControls && (
                 <>
                     <FormSwitch
-                        title="Include Images, Videos & Voice Messages"
+                        title="Include images, videos and voice messages"
                         description={
                             outputMode === "single_file"
                                 ? "Embeds photos, videos, and voice messages directly inside the single HTML file for offline viewing"
@@ -444,7 +453,7 @@ export function ExportAllDmsCard({
                     {bundleMedia && (
                         <>
                             <div className="vc-mm-field" style={{ maxWidth: 200 }}>
-                                <span className="vc-mm-label">Max Media File Size (MB)</span>
+                                <span className="vc-mm-label">Max media file size (MB)</span>
                                 <input
                                     className="vc-mm-input"
                                     type="number"
@@ -452,6 +461,7 @@ export function ExportAllDmsCard({
                                     max={250}
                                     disabled={isJobActive}
                                     value={maxMediaSizeMb}
+                                    aria-label="Max media file size (MB)"
                                     onChange={e => setMaxMediaSizeMb(Math.max(1, Number(e.target.value) || 50))}
                                 />
                             </div>
@@ -474,7 +484,7 @@ export function ExportAllDmsCard({
                     disabled={isJobActive}
                     onClick={() => setShowPeoplePicker(v => !v)}
                 >
-                    {showPeoplePicker ? "Hide People" : `Choose People (${selectedDms.length}/${eligibleDms.length})`}
+                    {showPeoplePicker ? "Hide people" : `Choose people (${selectedDms.length}/${eligibleDms.length})`}
                 </Button>
 
                 <div className="vc-mm-row">
@@ -484,7 +494,7 @@ export function ExportAllDmsCard({
                         disabled={isJobActive || selectedDms.length === 0}
                         onClick={() => handleStartBatch(true)}
                     >
-                        Read All DMs Here ({selectedDms.length})
+                        Read DMs here ({selectedDms.length})
                     </Button>
                     <Button
                         variant="primary"
@@ -506,7 +516,7 @@ export function ExportAllDmsCard({
                         <div className="vc-mm-row">
                             {onOpenMessagesTab && (
                                 <Button size="xs" variant="secondary" onClick={onOpenMessagesTab}>
-                                    View in Messages Tab ({partialBatch.messages.length.toLocaleString()})
+                                    View in Messages tab ({partialBatch.messages.length.toLocaleString()})
                                 </Button>
                             )}
                             <Button size="xs" variant="primary" onClick={() => void handleSaveLoaded()}>
@@ -527,16 +537,17 @@ export function ExportAllDmsCard({
                             value={peopleQuery}
                             onChange={e => setPeopleQuery(e.target.value)}
                             placeholder="Filter people..."
+                            aria-label="Filter people"
                         />
                         <Button size="xs" variant="secondary" onClick={() => setExcludedIds(new Set())}>
-                            Select All
+                            Select all
                         </Button>
                         <Button
                             size="xs"
                             variant="secondary"
                             onClick={() => setExcludedIds(new Set(eligibleDms.map(c => c.id)))}
                         >
-                            Select None
+                            Select none
                         </Button>
                     </div>
                     <div className="vc-mm-channel-grid">
@@ -547,7 +558,7 @@ export function ExportAllDmsCard({
                                     checked={!excludedIds.has(ch.id)}
                                     onChange={() => togglePerson(ch.id)}
                                 />
-                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                <span className="vc-mm-ellipsis" dir="auto" title={ch.name}>
                                     {ch.name}
                                 </span>
                             </label>
@@ -564,7 +575,7 @@ export function ExportAllDmsCard({
 
             {activeJob && (
                 <JobDashboard
-                    title={activeJob.kind === "discover_dms" ? "Finding Closed DMs" : "Reading & Exporting DM Chats"}
+                    title={activeJob.kind === "discover_dms" ? "Finding closed DMs" : "Reading and exporting DMs"}
                     progress={activeJob}
                     logs={jobState.logs}
                     isPaused={jobState.isPaused}

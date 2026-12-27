@@ -18,6 +18,7 @@ import {
 } from "../api/discordApi";
 import type { ClientFilters, ManagedMessage, ManagerTabId } from "../types";
 import { isMessageDeletable, isMessageEditable } from "../utils/filterEngine";
+import { describeChannel, ScopeSummary } from "./ScopeSummary";
 
 const PAGE_SIZE = 50;
 
@@ -118,9 +119,9 @@ export function MessageListTab({
         openModal(props => (
             <ConfirmModal
                 {...props}
-                title="Delete Message"
-                subtitle="This message will be permanently deleted."
-                confirmText="Delete"
+                title="Delete this message?"
+                subtitle="This can't be undone."
+                confirmText="Delete message"
                 cancelText="Cancel"
                 variant="critical"
                 onConfirm={async () => {
@@ -140,8 +141,14 @@ export function MessageListTab({
                     }
                 }}
             >
-                <div className="vc-mm-card">
-                    <Span size="sm">{msg.content || "[No text content]"}</Span>
+                <div className="vc-mm-card vc-mm-card-danger">
+                    <ScopeSummary facts={[
+                        ["Where", describeChannel(msg)],
+                        ["Written by", msg.authorId === currentUserId ? "You" : msg.authorDisplayName || msg.authorUsername],
+                        ["Sent", new Date(msg.timestamp).toLocaleString()],
+                        msg.attachments.length > 0 && ["Attachments", msg.attachments.map(a => a.filename).join(", ")],
+                    ]} />
+                    <div className="vc-mm-msg-content vc-mm-quote" dir="auto">{msg.content || "[No text content]"}</div>
                 </div>
             </ConfirmModal>
         ));
@@ -171,27 +178,27 @@ export function MessageListTab({
     if (allMessages.length === 0 && !isJobActive) {
         return (
             <div className="vc-mm-empty">
-                <Heading tag="h4">Ready to load {scopeLabel}</Heading>
+                <Heading tag="h4"><span dir="auto">Nothing loaded from {scopeLabel} yet</span></Heading>
                 <Span size="sm" className="vc-mm-msg-muted">
-                    Load full chat history, filter to a specific @someone or just your own messages, then delete safely (1.5s/msg) or export with media.
+                    Load the chat history first. Then filter it, export it or delete from it.
                 </Span>
-                <div className="vc-mm-row">
+                <div className="vc-mm-row vc-mm-row-center">
                     <Button variant="primary" disabled={!canLoadPrimary} onClick={onLoadPrimary}>
                         {loadButtonLabel}
                     </Button>
-                    {loadButtonLabel !== "Load All Messages" && (
+                    {loadButtonLabel !== "Load all messages" && (
                         <Button variant="secondary" onClick={() => onLoadAll(false)}>
-                            Load Everyone
+                            Load everyone
                         </Button>
                     )}
-                    {loadButtonLabel !== "Load My Messages" && (
+                    {loadButtonLabel !== "Load my messages" && (
                         <Button variant="secondary" onClick={() => onLoadAll(true)}>
-                            Load Only Mine
+                            Load only mine
                         </Button>
                     )}
                     {onOpenAllDms && (
                         <Button variant="secondary" onClick={onOpenAllDms}>
-                            Read & Export All DMs
+                            Read and export all DMs
                         </Button>
                     )}
                 </div>
@@ -204,10 +211,10 @@ export function MessageListTab({
             <div className="vc-mm-between">
                 <div className="vc-mm-row">
                     <Button size="small" variant="secondary" onClick={selectAllFiltered} disabled={filteredMessages.length === 0}>
-                        Select All ({filteredMessages.length})
+                        Select all ({filteredMessages.length})
                     </Button>
                     <Button size="small" variant="secondary" onClick={selectOnlyMine} disabled={filteredMessages.length === 0}>
-                        Select Mine
+                        Select mine
                     </Button>
                     {selectedIds.size > 0 && (
                         <Button size="small" variant="secondary" onClick={() => onSetSelectedIds(new Set())}>
@@ -216,9 +223,10 @@ export function MessageListTab({
                     )}
                 </div>
 
-                <div className="vc-mm-pill-group">
+                <div className="vc-mm-pill-group" role="group" aria-label="Show only">
+                    <span className="vc-mm-label">Show</span>
                     {([
-                        ["onlyMine", "Only Mine"],
+                        ["onlyMine", "Only mine"],
                         ["hasAttachments", "Files"],
                         ["hasLinks", "Links"],
                         ["pinnedOnly", "Pinned"],
@@ -227,6 +235,7 @@ export function MessageListTab({
                         <button
                             key={key}
                             type="button"
+                            aria-pressed={Boolean(clientFilters[key])}
                             className={`vc-mm-pill ${clientFilters[key] ? "vc-mm-pill-active" : ""}`}
                             onClick={() => toggleFilter(key)}
                         >
@@ -237,30 +246,30 @@ export function MessageListTab({
             </div>
 
             {regexError && (
-                <div className="vc-mm-banner vc-mm-banner-danger">Regex error: {regexError}</div>
+                <div className="vc-mm-banner vc-mm-banner-danger" role="alert">Regex error: {regexError}</div>
             )}
 
             {filteredMessages.length > 0 && (
                 <div className="vc-mm-between">
                     <Span size="xs" className="vc-mm-msg-muted">
                         Showing {filteredMessages.length.toLocaleString()} of {allMessages.length.toLocaleString()} loaded
-                        {selectedIds.size > 0 ? ` • ${selectedIds.size} selected` : ""}
+                        {selectedIds.size > 0 ? ` · ${selectedIds.size} selected` : ""}
                     </Span>
                     <div className="vc-mm-row">
-                        <Button size="xs" variant="dangerSecondary" onClick={() => onSwitchTab("purge")}>
-                            Mass Delete
-                        </Button>
                         <Button size="xs" variant="secondary" onClick={() => onSwitchTab("tools")}>
                             Export
+                        </Button>
+                        <Button size="xs" variant="dangerSecondary" onClick={() => onSwitchTab("purge")}>
+                            Mass delete
                         </Button>
                     </div>
                 </div>
             )}
 
             {filteredMessages.length === 0 ? (
-                <div className="vc-mm-card">
+                <div className="vc-mm-empty" role="status">
                     <Span size="sm" className="vc-mm-msg-muted">
-                        {isJobActive ? "Scanning chat history..." : `No messages match your filters (${allMessages.length} loaded).`}
+                        {isJobActive ? "Scanning chat history…" : `No messages match your filters (${allMessages.length} loaded).`}
                     </Span>
                 </div>
             ) : (
@@ -286,15 +295,15 @@ export function MessageListTab({
                                         type="checkbox"
                                         checked={selected}
                                         onChange={() => toggleSelectRow(msg.id)}
-                                        style={{ marginTop: 3 }}
+                                        aria-label={`Select message from ${msg.authorDisplayName || msg.authorUsername}, ${new Date(msg.timestamp).toLocaleString()}`}
                                     />
                                     <div className="vc-mm-msg-main">
                                         <div className="vc-mm-msg-meta">
-                                            <span className="vc-mm-msg-author">
+                                            <span className="vc-mm-msg-author" dir="auto">
                                                 {msg.authorDisplayName || msg.authorUsername}
                                             </span>
                                             {uniqueChannels > 1 && (
-                                                <span className="vc-mm-chip">#{msg.channelName || msg.channelId}</span>
+                                                <span className="vc-mm-chip" dir="auto">{describeChannel(msg)}</span>
                                             )}
                                             <span className="vc-mm-msg-muted">
                                                 {new Date(msg.timestamp).toLocaleString()}
@@ -307,6 +316,8 @@ export function MessageListTab({
                                             <div className="vc-mm-card" style={{ padding: 8 }}>
                                                 <textarea
                                                     className="vc-mm-textarea"
+                                                    aria-label="Edit message"
+                                                    dir="auto"
                                                     value={editingText}
                                                     onChange={e => setEditingText(e.target.value)}
                                                     maxLength={2000}
@@ -336,7 +347,7 @@ export function MessageListTab({
                                                 </div>
                                             </div>
                                         ) : (
-                                            <div className="vc-mm-msg-content">
+                                            <div className="vc-mm-msg-content" dir="auto">
                                                 {msg.content || (
                                                     <span className="vc-mm-msg-muted">
                                                         [No text{msg.attachments.length ? ` • ${msg.attachments.length} file(s)` : ""}]
@@ -348,15 +359,18 @@ export function MessageListTab({
                                         {msg.attachments.length > 0 && (
                                             <div className="vc-mm-row">
                                                 {msg.attachments.map(att => (
-                                                    <span key={att.id} className="vc-mm-chip">
-                                                        📎 {att.filename}
+                                                    <span key={att.id} className="vc-mm-chip vc-mm-file" title={att.filename}>
+                                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                                                            <path d="M21 12.5 12.6 20.9a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.1a2 2 0 0 1-2.9-2.8l8.5-8.5" />
+                                                        </svg>
+                                                        <bdi>{att.filename}</bdi>
                                                     </span>
                                                 ))}
                                             </div>
                                         )}
                                     </div>
 
-                                    <div className="vc-mm-row" style={{ flexShrink: 0 }}>
+                                    <div className="vc-mm-row vc-mm-msg-actions">
                                         <Button size="xs" variant="secondary" onClick={() => handleJumpToMessage(msg)}>
                                             Jump
                                         </Button>
@@ -401,7 +415,7 @@ export function MessageListTab({
                                     disabled={safePage === 0}
                                     onClick={() => setPage(p => Math.max(0, p - 1))}
                                 >
-                                    Prev
+                                    Previous
                                 </Button>
                                 <Button
                                     size="small"

@@ -26,11 +26,21 @@ const PHASE_LABELS: Record<JobPhase, string> = {
     idle: "Idle",
     running: "Running",
     paused: "Paused",
-    rate_limited: "Rate Limited — Waiting",
-    resting: "Safety Rest Break",
+    rate_limited: "Rate limited, waiting",
+    resting: "Safety rest break",
     completed: "Completed",
-    cancelled: "Cancelled",
+    cancelled: "Stopped",
     error: "Error",
+};
+
+const DONE_VERBS: Partial<Record<JobProgress["kind"], string>> = {
+    purge: "deleted",
+    bulk_edit: "edited",
+};
+
+const STOP_LABELS: Partial<Record<JobProgress["kind"], string>> = {
+    purge: "Stop deleting",
+    bulk_edit: "Stop editing",
 };
 
 interface JobDashboardProps {
@@ -87,7 +97,7 @@ export function JobDashboard({
             <div className="vc-mm-between">
                 <div className="vc-mm-row">
                     <Heading tag="h5">{title}</Heading>
-                    <span className="vc-mm-chip">
+                    <span className="vc-mm-chip" role="status">
                         {PHASE_LABELS[progress.phase]}
                         {progress.phase === "rate_limited" && progress.waitRemainingMs > 0
                             ? ` (${(progress.waitRemainingMs / 1000).toFixed(1)}s)`
@@ -101,7 +111,7 @@ export function JobDashboard({
                 <div className="vc-mm-row">
                     {logs.length > 0 && (
                         <Button size="xs" variant="secondary" onClick={() => setShowLogs(v => !v)}>
-                            {showLogs ? "Hide Log" : `Log (${logs.length})`}
+                            {showLogs ? "Hide log" : `Log (${logs.length})`}
                         </Button>
                     )}
                     {isActive && (
@@ -116,44 +126,53 @@ export function JobDashboard({
                             </Button>
                             {progress.phase === "resting" && onSkipBreak && (
                                 <Button size="small" variant="secondary" onClick={onSkipBreak}>
-                                    Skip Break
+                                    Skip break
                                 </Button>
                             )}
-                            <Button size="small" variant="dangerPrimary" onClick={onCancel}>
-                                Stop
+                            <Button size="small" variant={progress.kind === "fetch" ? "secondary" : "dangerPrimary"} onClick={onCancel}>
+                                {STOP_LABELS[progress.kind] ?? "Stop"}
                             </Button>
                         </>
                     )}
                 </div>
             </div>
 
-            {progress.kind !== "fetch" && (
-                <div className="vc-mm-progress-track">
+            {progress.kind !== "fetch" && progress.phase !== "idle" && (
+                <div
+                    className="vc-mm-progress-track"
+                    role="progressbar"
+                    aria-label={title}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={percent}
+                >
                     <div className={fillClass} style={{ width: `${percent}%` }} />
                 </div>
             )}
 
-            <div className="vc-mm-between">
-                <Span size="xs" className="vc-mm-msg-muted">
-                    {progress.kind === "fetch"
-                        ? <>Loaded: <strong>{progress.processed.toLocaleString()}</strong> message(s)</>
-                        : (
-                            <>
-                                <strong>{progress.processed}</strong> / {progress.total} ({percent}%) •
-                                Done: <strong>{progress.succeeded}</strong>
-                                {progress.skipped > 0 ? <> • Skipped: <strong>{progress.skipped}</strong></> : null}
-                                {progress.failed > 0 ? <> • Failed: <strong>{progress.failed}</strong></> : null}
-                                {progress.rateLimitHits > 0 ? <> • 429s: <strong>{progress.rateLimitHits}</strong></> : null}
-                            </>
-                        )}
-                </Span>
-                <Span size="xs" className="vc-mm-msg-muted">
-                    {isActive && progress.etaMs > 0 ? `ETA ~${formatDurationMs(progress.etaMs)}` : ""}
-                </Span>
-            </div>
+            {progress.phase !== "idle" && (
+                <div className="vc-mm-between">
+                    <Span size="sm">
+                        {progress.kind === "fetch"
+                            ? <>Loaded <strong>{progress.processed.toLocaleString()}</strong> messages</>
+                            : (
+                                <>
+                                    <strong>{progress.processed.toLocaleString()}</strong> of {progress.total.toLocaleString()} ({percent}%)
+                                    {" · "}<strong>{progress.succeeded.toLocaleString()}</strong> {DONE_VERBS[progress.kind] ?? "done"}
+                                    {progress.skipped > 0 ? <> · {progress.skipped.toLocaleString()} skipped</> : null}
+                                    {progress.failed > 0 ? <> · <span className="vc-mm-text-danger">{progress.failed.toLocaleString()} failed</span></> : null}
+                                    {progress.rateLimitHits > 0 ? <> · rate limited {progress.rateLimitHits}×</> : null}
+                                </>
+                            )}
+                    </Span>
+                    <Span size="xs" className="vc-mm-msg-muted">
+                        {isActive && progress.etaMs > 0 ? `About ${formatDurationMs(progress.etaMs)} left` : ""}
+                    </Span>
+                </div>
+            )}
 
             {progress.currentItemLabel && (
-                <Span size="xs" className="vc-mm-msg-muted">
+                <Span size="xs" className="vc-mm-msg-muted vc-mm-ellipsis" dir="auto">
                     {progress.currentItemLabel}
                 </Span>
             )}
@@ -166,15 +185,15 @@ export function JobDashboard({
                 <>
                     {onClearLogs && !isActive && (
                         <div className="vc-mm-between">
-                            <span className="vc-mm-label">Activity Log</span>
+                            <span className="vc-mm-label">Activity log</span>
                             <Button size="xs" variant="secondary" onClick={onClearLogs}>
                                 Clear
                             </Button>
                         </div>
                     )}
-                    <div className="vc-mm-log-box">
+                    <div className="vc-mm-log-box" tabIndex={0} role="log" aria-label="Activity log">
                         {logs.slice(-80).map(entry => (
-                            <div key={entry.id} className={`vc-mm-log-${entry.level}`}>
+                            <div key={entry.id} dir="auto" className={`vc-mm-log-${entry.level}`}>
                                 [{new Date(entry.timestamp).toLocaleTimeString()}] {entry.message}
                             </div>
                         ))}
