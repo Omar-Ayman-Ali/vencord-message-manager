@@ -327,7 +327,7 @@ export default definePlugin({
     name: "MessageManager",
     description: "Discrub-style Discord message manager with safe rate-limited mass deletion (1.5s/msg + jitter + 429 backoff), bulk edit, search, export, analytics, and Data Package ZIP viewer.",
     tags: ["Chat", "Utility", "Privacy"],
-    authors: [{ name: "MessageManager", id: 0n }],
+    authors: [{ name: "Omar Ayman Ali", id: 0n }],
     settings,
     settingsAboutComponent: MessageManagerAbout,
 
