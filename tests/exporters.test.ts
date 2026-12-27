@@ -110,21 +110,64 @@ const OPTIONS: ExportOptions = {
     maxMediaSizeMb: 5,
 };
 
+function extractEmbeddedArchive(html: string): {
+    title: string;
+    scopeLabel: string;
+    totalMessages: number;
+    chats: Array<{
+        id: string;
+        name: string;
+        messageCount: number;
+        messages: Array<{
+            id: string;
+            channelId: string;
+            authorName: string;
+            content: string;
+            attachments: Array<{ filename: string; kind: string; isVoice: boolean; duration: string; src: string; }>;
+            embeds: Array<{ title: string; description: string; footerText: string; }>;
+            reactions: Array<{ name: string; count: number; }>;
+        }>;
+    }>;
+} {
+    const marker = '<script id="mm-archive-data" type="application/json">';
+    const start = html.indexOf(marker);
+    assert.ok(start !== -1, "Missing #mm-archive-data script block");
+    const end = html.indexOf("</script>", start + marker.length);
+    assert.ok(end !== -1, "Missing closing script tag for #mm-archive-data");
+    return JSON.parse(html.slice(start + marker.length, end));
+}
+
 describe("exporters", () => {
-    it("renders images, videos, and voice messages and escapes HTML/XSS payloads", () => {
+    it("embeds images, videos, and voice messages safely in the unified HTML viewer", () => {
         const html = exportToHtml(SAMPLE_MESSAGES, OPTIONS, META);
         assert.equal(html.includes("<script>alert(1)</script>"), false);
-        assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
-        assert.ok(html.includes("&lt;Admin&gt;"));
+        assert.ok(html.includes("\\u003cscript>alert(1)\\u003c/script>"));
         assert.ok(html.includes('data-theme="dark"'));
-        assert.ok(html.includes("<video class=\"att-video\" controls"));
-        assert.ok(html.includes("<audio class=\"att-audio\" controls"));
-        assert.ok(html.includes("🎤 Voice Message"));
-        assert.ok(html.includes("0:14"));
-        assert.ok(html.includes('id="msg-1001"'));
+        assert.ok(html.includes("midnight"));
+        assert.ok(html.includes("sepia"));
+        assert.ok(html.includes("quickSwitcherBtn"));
+        assert.ok(html.includes("pickInitialChatId"));
+        assert.ok(html.includes("stripLightMarkdown"));
         assert.ok(html.includes("jumpToMessage"));
         assert.ok(html.includes("backToSearchBtn"));
         assert.ok(html.includes("msg-jump-highlight"));
+
+        const data = extractEmbeddedArchive(html);
+        assert.equal(data.totalMessages, 2);
+        assert.equal(data.chats.length, 2);
+        const msg = data.chats[0].messages[0];
+        assert.equal(msg.id, "1001");
+        assert.equal(msg.authorName, "Alice <Admin>");
+        assert.equal(msg.attachments.find(a => a.kind === "image")?.filename, "pic.png");
+        assert.equal(msg.attachments.find(a => a.kind === "video")?.filename, "clip.mp4");
+        const voice = msg.attachments.find(a => a.filename === "voice-message.ogg");
+        assert.ok(voice);
+        assert.equal(voice.kind, "audio");
+        assert.equal(voice.isVoice, true);
+        assert.equal(voice.duration, "0:14");
+        assert.equal(msg.embeds[0].title, "Example");
+        assert.equal(msg.reactions[0].name, "🔥");
+        assert.equal(msg.reactions[0].count, 3);
     });
 
     it("generates valid JSON, UTF-8 BOM RFC-4180 CSV, and readable TXT", () => {
